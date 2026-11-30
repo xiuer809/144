@@ -392,4 +392,62 @@ test('一局结束后可以离开，房间回到等待状态', () => {
   assert.equal(manager.rooms.has(room.id), false);
 });
 
+test('牌局中退出会作废本局且不计分，房主可以重新开局', () => {
+  const manager = new RoomManager();
+  const { room, player: host } = manager.createRoom('房主');
+  const { player: guest } = manager.joinRoom(room.id, '玩家B');
+  manager.action(host.token, { type: 'addBot' });
+  manager.action(host.token, { type: 'addBot' });
+  manager.action(host.token, { type: 'start' });
+  forcePlaying(room, [
+    [card('4')],
+    [card('5'), card('5', 'H')],
+    [card('6')],
+    [card('7')],
+  ], host.seat);
+
+  const scoresBefore = room.seats.filter(Boolean).map((player) => [player.id, player.score]);
+  manager.leave(guest.token);
+
+  assert.equal(room.phase, 'waiting');
+  assert.equal(room.game, null);
+  assert.equal(room.roundNo, 0);
+  assert.equal(room.seats[guest.seat], null);
+  assert.equal(room.hostId, host.id);
+  assert.deepEqual(
+    room.seats.filter(Boolean).map((player) => [player.id, player.score]),
+    scoresBefore.filter(([id]) => id !== guest.id),
+  );
+  assert.equal(manager.rooms.has(room.id), true);
+
+  manager.action(host.token, { type: 'start' });
+  assert.equal(room.phase, 'declaring');
+  assert.equal(room.roundNo, 1);
+  assert.equal(room.game.playerCount, 3);
+  assert.equal(room.game.hands.flat().length, 54);
+});
+
+test('牌局中房主退出，房主移交给另一位真人且本局作废', () => {
+  const manager = new RoomManager();
+  const { room, player: host } = manager.createRoom('房主');
+  const { player: guest } = manager.joinRoom(room.id, '玩家B');
+  manager.action(host.token, { type: 'start' });
+  forcePlaying(room, [
+    [card('4')],
+    [card('5'), card('6')],
+    [],
+    [],
+  ], host.seat);
+
+  manager.leave(host.token);
+  assert.equal(room.phase, 'waiting');
+  assert.equal(room.game, null);
+  assert.equal(room.seats[host.seat], null);
+  assert.equal(room.hostId, guest.id);
+  assert.equal(manager.rooms.has(room.id), true);
+
+  manager.leave(guest.token);
+  assert.equal(manager.rooms.has(room.id), false);
+});
+
 console.log(`\n${passed} 个房间测试通过`);

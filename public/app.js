@@ -1497,14 +1497,13 @@ function changeMultiplier(delta) {
 
 function requestLeave() {
   const phase = state.snapshot?.phase;
-  if (phase === 'playing' || phase === 'declaring') {
-    toast('牌局进行中不能离开，请等待本局结束', 'error');
-    return;
-  }
+  const inRound = phase === 'playing' || phase === 'declaring';
   openConfirm({
-    title: '离开房间？',
-    lead: '你会让出座位；重新进入需要输入房间码。',
-    confirmLabel: '离开',
+    title: inRound ? '退出并结束本局？' : '离开房间？',
+    lead: inRound
+      ? '你退出后本局立即作废、不计分，其他玩家会回到等待状态，可以重新开局。'
+      : '你会让出座位；重新进入需要输入房间码。',
+    confirmLabel: inRound ? '退出并结束本局' : '离开',
     action: performLeave,
   });
 }
@@ -1515,6 +1514,7 @@ async function performLeave() {
     leaveToHome();
     return;
   }
+  const inRound = ['playing', 'declaring'].includes(state.snapshot?.phase);
   try {
     await api('/api/leave', { method: 'POST', body: { token: state.token } });
   } catch (error) {
@@ -1522,7 +1522,7 @@ async function performLeave() {
     toast(friendlyError(error), 'error');
     return;
   }
-  leaveToHome('已离开房间');
+  leaveToHome(inRound ? '已退出，本局作废' : '已离开房间');
 }
 
 async function getInviteBase() {

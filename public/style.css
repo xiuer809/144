@@ -3565,6 +3565,56 @@ a {
   }
 }
 
+/* 桌面端固定一屏：牌桌可伸缩，手牌/操作条始终完整留在视口内。 */
+@media (min-width: 961px) {
+  .room-screen {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .room-main {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .board-column {
+    grid-template-rows: minmax(0, 1fr) auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .table-shell {
+    min-height: 0;
+  }
+
+  .hand-dock {
+    flex: 0 0 auto;
+  }
+
+  .side-panel {
+    min-height: 0;
+    overflow: hidden;
+  }
+}
+
+/* 窗口较矮或浏览器放大时允许整页滚动，避免底部按钮被裁掉。 */
+@media (min-width: 961px) and (max-height: 820px) {
+  body.room-open {
+    overflow: auto;
+  }
+
+  .room-screen {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+
+  .room-main {
+    overflow: visible;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

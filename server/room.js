@@ -196,16 +196,17 @@ export class RoomManager {
     const session = this.getSession(token);
     if (!session) throw new Error('登录状态已失效，请重新进入');
     const { room, player } = session;
+    let aborted = false;
+    // 牌局进行中主动退出：本局直接作废，不结算分数，其他玩家回到等待状态。
     if (room.phase === 'playing' || room.phase === 'declaring') {
-      throw new Error('牌局进行中不能退出房间；可以直接关闭页面，之后再回来');
-    }
-    // 一局结束后允许离房，并把房间恢复到等待状态，空位可以补人或补机器人。
-    if (room.phase === 'roundEnd') {
+      aborted = room.abortRound(`${player.name} 退出，本局作废，不计分`);
+    } else if (room.phase === 'roundEnd') {
+      // 一局结束后允许离房，并把房间恢复到等待状态，空位可以补人或补机器人。
       room.phase = 'waiting';
       room.game = null;
       room.hostOfflineSince = null;
     }
-    this.removeHumanFromWaiting(room, player);
+    this.removeHumanFromWaiting(room, player, { notify: !aborted });
   }
 
   action(token, payload = {}) {
@@ -444,6 +445,24 @@ export class Room {
       if (this.seats[next]) return next;
     }
     return seat;
+  }
+
+  abortRound(reason) {
+    if (!this.game) return false;
+    this.phase = 'waiting';
+    this.game = null;
+    // 作废的这一局不占用轮次；下一局仍然从当前轮次重新开始。
+    this.roundNo = Math.max(0, this.roundNo - 1);
+    this.hostOfflineSince = null;
+    for (const player of this.seats) {
+      if (!player) continue;
+      player.ready = false;
+      player.sticker = false;
+      player.isWinner = false;
+      player.lastAction = null;
+    }
+    if (reason) this.pushNotice(reason);
+    return true;
   }
 
   startRound() {
