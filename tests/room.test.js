@@ -235,11 +235,13 @@ test('叉牌 -> 点牌：点牌通杀并夺回牌权', () => {
   ]);
 
   manager.action(host.token, { type: 'play', cards: ['S-5'] });
-  assert.equal(room.game.currentPlay.combo.type, 'single');
-  assert.equal(room.game.turnSeat, 1);
+  assert.equal(room.game.chaWindow.actorSeat, 0);
+  assert.deepEqual([...room.game.chaWindow.eligibleSeats].sort(), [1]);
+  assert.equal(room.game.currentPlay, null);
+  assert.equal(room.game.turnSeat, null);
 
   const bot1 = room.seats[1];
-  room.playCards(bot1, ['C-5', 'D-5']);
+  room.playCha(bot1);
   assert.equal(room.game.currentPlay.combo.special, 'cha');
   assert.equal(room.game.turnSeat, 2);
 
@@ -249,6 +251,64 @@ test('叉牌 -> 点牌：点牌通杀并夺回牌权', () => {
   assert.equal(room.game.currentPlay, null);
   assert.equal(room.game.turnSeat, 2);
   assert.equal(room.game.hands[2].length, 2);
+});
+
+test('叉牌窗口：非相关玩家看不到单牌，叉牌者可直接抢权', () => {
+  const { manager, room, host } = makeRoom();
+  manager.action(host.token, { type: 'start' });
+  forcePlaying(room, [
+    [card('5'), card('K')],
+    [card('5', 'C'), card('5', 'D'), card('Q')],
+    [card('5', 'H'), card('9'), card('10')],
+    [card('6'), card('7'), card('8'), card('9', 'H')],
+  ]);
+
+  manager.action(host.token, { type: 'play', cards: ['S-5'] });
+  assert.ok(room.game.chaWindow);
+  assert.equal(room.game.currentPlay, null);
+  assert.equal(room.game.turnSeat, null);
+
+  const hostView = manager.snapshotFor(room, host);
+  assert.equal(hostView.game.currentPlay.combo.type, 'single');
+  assert.equal(hostView.game.turnSeat, 1);
+  assert.equal(hostView.game.chaWindow.active, true);
+  assert.equal(hostView.game.chaWindow.eligible, false);
+  assert.deepEqual(hostView.game.lastActions[0].cards.map((card) => card.id), ['S-5']);
+
+  const bot1 = room.seats[1];
+  const chaView = manager.snapshotFor(room, bot1);
+  assert.equal(chaView.game.currentPlay.combo.type, 'single');
+  assert.equal(chaView.game.turnSeat, 0);
+  assert.equal(chaView.game.chaWindow.active, true);
+  assert.equal(chaView.game.chaWindow.eligible, true);
+
+  const otherView = manager.snapshotFor(room, room.seats[2]);
+  assert.equal(otherView.game.currentPlay, null);
+  assert.equal(otherView.game.turnSeat, 0);
+  assert.equal(otherView.game.chaWindow, null);
+  assert.equal(otherView.players[0].lastAction.text, '思考中…');
+  assert.equal(otherView.players[0].cardCount, 2);
+
+  room.playCha(bot1);
+  assert.equal(room.game.currentPlay.combo.special, 'cha');
+  assert.equal(room.game.turnSeat, 2);
+  assert.equal(room.game.hands[0].length, 2);
+  assert.equal(room.game.hands[1].length, 1);
+  assert.equal(manager.snapshotFor(room, host).game.currentPlay.combo.special, 'cha');
+});
+
+test('聊天和桌布：房主切换主题，聊天广播给所有人', () => {
+  const { manager, room, host } = makeRoom();
+  manager.action(host.token, { type: 'chat', text: '  你好，来一局  ' });
+  manager.action(host.token, { type: 'setTheme', theme: 'wood' });
+  const snapshot = manager.snapshotFor(room, host);
+  assert.equal(snapshot.theme, 'wood');
+  assert.equal(snapshot.chat.length, 1);
+  assert.equal(snapshot.chat[0].text, '你好，来一局');
+  assert.throws(
+    () => manager.action(host.token, { type: 'setTheme', theme: 'space' }),
+    /未知|桌布|主题/,
+  );
 });
 
 test('144 通杀后立即重新领出', () => {
@@ -315,7 +375,7 @@ test('立棍胜：三家都按双倍付分', () => {
   assert.equal(room.seats.reduce((sum, p) => sum + p.score, 0), 400);
 });
 
-test('立棍负：只立棍者失分翻倍', () => {
+test('立棍负：立棍者按剩余手牌双倍赔给其余每家', () => {
   const { manager, room, host } = makeRoom();
   manager.action(host.token, { type: 'setMultiplier', multiplier: 2 });
   manager.action(host.token, { type: 'start' });
@@ -335,12 +395,18 @@ test('立棍负：只立棍者失分翻倍', () => {
 
   assert.equal(room.phase, 'roundEnd');
   assert.equal(room.game.results.stickerWon, false);
-  assert.equal(room.game.results.pot, 22);
+  assert.equal(room.game.results.mode, 'stickerLoss');
+  assert.equal(room.game.results.stickerRemaining, 2);
+  assert.equal(room.game.results.perPlayer, 8);
+  assert.equal(room.game.results.pot, 24);
   assert.deepEqual(
     room.seats.map((p) => p.score),
-    [122, 92, 94, 92],
+    [108, 76, 108, 108],
   );
-  assert.equal(room.game.results.rows.find((row) => row.seat === 1).rate, 2);
+  const stickerRow = room.game.results.rows.find((row) => row.seat === 1);
+  assert.equal(stickerRow.rate, 2);
+  assert.equal(stickerRow.delta, -24);
+  assert.equal(room.game.results.rows.find((row) => row.seat === 0).delta, 8);
 });
 
 test('四个机器人可自动打完一整局，分数守恒', () => {

@@ -23,6 +23,13 @@ const STORE = {
 
 const SEAT_SLOTS = ['bottom', 'right', 'top', 'left'];
 const CLOCK_TICK_MS = 250;
+const TABLE_THEMES = [
+  { id: 'green', name: '绿绒牌桌', note: '经典赌场' },
+  { id: 'wood', name: '原木长桌', note: '温润木纹' },
+  { id: 'dining', name: '家里的餐桌', note: '格子桌布' },
+  { id: 'bed', name: '床上小桌', note: '柔软床品' },
+  { id: 'sunset', name: '黄昏露台', note: '暖色晚风' },
+];
 
 const state = {
   token: null,
@@ -41,8 +48,11 @@ const state = {
   lastHandSignature: '',
   lastAnnouncementKey: '',
   lastSpecialKey: '',
+  lastDealKey: null,
   lastPhase: null,
   logInitialized: false,
+  chatInitialized: false,
+  lastChatId: null,
   resultShownKey: null,
   resultClosedKey: null,
   announcementTimer: null,
@@ -367,7 +377,10 @@ function applySnapshot(next) {
     state.lastHandSignature = '';
     state.lastAnnouncementKey = '';
     state.lastSpecialKey = '';
+    state.lastDealKey = null;
     state.logInitialized = false;
+    state.chatInitialized = false;
+    state.lastChatId = null;
     state.resultShownKey = null;
     state.resultClosedKey = null;
   }
@@ -405,6 +418,7 @@ function applySnapshot(next) {
 function renderAll(snap) {
   if (!snap) return;
   setText('#room-code', snap.roomId || '----');
+  applyTheme(snap);
   renderMyStrip(snap);
   renderSeats(snap);
   renderTrick(snap);
@@ -412,8 +426,10 @@ function renderAll(snap) {
   renderActionBar(snap);
   renderPhasePanel(snap);
   renderLogs(snap);
+  renderChat(snap);
   updateClocks();
   syncOverlayLock();
+  runDealAnimation(snap);
 }
 
 function renderMyStrip(snap) {
@@ -476,16 +492,24 @@ function renderSeats(snap) {
 
     let actionText = '';
     let actionKind = '';
+    let actionCards = [];
     if (snap.phase === 'declaring') {
       actionText = player.sticker ? '立棍！' : player.ready ? '不立棍' : '看牌中';
       actionKind = player.sticker ? 'stick' : 'ready';
     } else if (snap.phase === 'playing') {
       actionText = player.lastAction?.text || (player.isWinner ? '出完了' : '');
       actionKind = player.lastAction?.kind || (player.isWinner ? 'win' : '');
+      actionCards = Array.isArray(player.lastPlayed) && player.lastPlayed.length
+        ? player.lastPlayed
+        : Array.isArray(player.lastAction?.cards) ? player.lastAction.cards : [];
     } else if (snap.phase === 'roundEnd') {
       actionText = player.isWinner ? '本局赢家' : player.lastAction?.text || '';
       actionKind = player.isWinner ? 'win' : player.lastAction?.kind || '';
+      actionCards = Array.isArray(player.lastPlayed) && player.lastPlayed.length
+        ? player.lastPlayed
+        : Array.isArray(player.lastAction?.cards) ? player.lastAction.cards : [];
     }
+    if (actionCards.length) actionText = '';
 
     const badges = [];
     if (player.isHost) badges.push('<span class="seat-badge">房主</span>');
@@ -514,10 +538,28 @@ function renderSeats(snap) {
             <span>${player.cardCount ?? 0} 张</span>
           </div>` : ''}
         <span class="seat-timer" aria-hidden="true"><i style="transform:scaleX(0)"></i></span>
-        ${actionText ? `<span class="seat-action action-${sanitizeKind(actionKind)}">${esc(actionText)}</span>` : ''}
+        ${actionCards.length
+          ? seatLastCardsMarkup(actionCards, player.lastAction?.text || '上一手牌')
+          : actionText
+            ? `<span class="seat-action action-${sanitizeKind(actionKind)}">${esc(actionText)}</span>`
+            : ''}
         ${host && waiting && player.isBot ? `<button class="remove-bot" type="button" data-action="removeBot" data-seat="${seat}" title="移出机器人" aria-label="移出机器人">×</button>` : ''}
       </div>`;
   }).join('');
+}
+
+function seatLastCardsMarkup(cards, label) {
+  const shown = cards.slice(0, 4);
+  const more = cards.length - shown.length;
+  return `
+    <div class="seat-last-play" title="${esc(label)}" aria-label="${esc(label)}">
+      ${shown.map((card, index) => cardMarkup(card, {
+        index,
+        interactive: false,
+        extra: 'is-mini',
+      })).join('')}
+      ${more > 0 ? `<span class="mini-more">+${more}</span>` : ''}
+    </div>`;
 }
 
 function cardMarkup(card, options = {}) {
@@ -638,10 +680,20 @@ function renderTrick(snap) {
   } else if (phase === 'declaring') {
     banner.innerHTML = '<span class="turn-sub">立棍阶段</span><span class="turn-name">看牌中</span>';
   } else if (phase === 'playing') {
-    const mine = game?.turnSeat === snap.mySeat;
-    banner.innerHTML = `
-      <span class="turn-sub">${mine ? 'ACTION' : '当前牌权'}</span>
-      <span class="turn-name${mine ? ' is-mine' : ''}">${mine ? '你的回合' : esc(playerName(game?.turnSeat))}</span>`;
+    const cha = game?.chaWindow;
+    const iAmActor = cha?.active && cha.actorSeat === snap.mySeat;
+    const mine = game?.turnSeat === snap.mySeat && !cha?.active;
+    if (cha?.active && !iAmActor) {
+      banner.innerHTML = `
+        <span class="turn-sub">${cha.eligible ? 'INTERRUPT' : 'CHANCE'}</span>
+        <span class="turn-name is-mine">${cha.eligible
+          ? '可以叉牌！'
+          : `${esc(playerName(cha.actorSeat))} 正在思考`}</span>`;
+    } else {
+      banner.innerHTML = `
+        <span class="turn-sub">${mine ? 'ACTION' : '当前牌权'}</span>
+        <span class="turn-name${mine ? ' is-mine' : ''}">${mine ? '你的回合' : esc(playerName(game?.turnSeat))}</span>`;
+    }
   } else if (phase === 'roundEnd') {
     banner.innerHTML = `<span class="turn-sub">ROUND OVER</span><span class="turn-name">${esc(winnerName)} 获胜</span>`;
   }
@@ -677,8 +729,18 @@ function renderTrick(snap) {
   if (phase === 'waiting') hintText = `${activeCount} 人已入座 · 2 人即可开局，2 人局使用随机半副牌`;
   else if (phase === 'declaring') hintText = '先点立棍者立即开局，也可以选择不立棍';
   else if (phase === 'playing') {
-    if (game?.turnSeat === snap.mySeat) hintText = '点击手牌选择，系统会提示是否可以出牌';
-    else hintText = `等待 ${playerName(game?.turnSeat)} 出牌 · 其余 ${Math.max(1, activeCount - 1)} 家连续不要则重新领出`;
+    if (game?.chaWindow?.eligible) {
+      const secs = Math.max(0, Math.ceil((game.chaWindow.endsAt - nowMs()) / 1000));
+      hintText = `你可以用一对 ${rankText(game.chaWindow.rank || '')} 叉牌抢权 · ${secs} 秒`;
+    } else if (game?.chaWindow?.active) {
+      hintText = game.chaWindow.actorSeat === snap.mySeat
+        ? `等待 ${playerName(game.turnSeat)} 出牌`
+        : '等待其他玩家决定是否叉牌…';
+    } else if (game?.turnSeat === snap.mySeat) {
+      hintText = '点击手牌选择，系统会提示是否可以出牌';
+    } else {
+      hintText = `等待 ${playerName(game?.turnSeat)} 出牌 · 其余 ${Math.max(1, activeCount - 1)} 家连续不要则重新领出`;
+    }
   } else if (phase === 'roundEnd') {
     hintText = `${winnerName} 率先出完手牌，底池 ${fmtScore(game?.results?.pot ?? 0)} 分`;
   }
@@ -743,6 +805,29 @@ function renderActionBar(snap) {
   }
 
   if (phase === 'playing') {
+    const cha = game?.chaWindow;
+    if (cha?.active) {
+      if (cha.eligible) {
+        const secs = Math.max(0, Math.ceil((cha.endsAt - nowMs()) / 1000));
+        bar.innerHTML = `
+          <div class="cha-actions">
+            <div class="cha-callout">
+              <span class="cha-kicker">叉牌机会 · ${secs}s</span>
+              <strong>用一对 ${esc(rankText(cha.rank || ''))} 抢走牌权</strong>
+              <small>对方这张单牌会被收回，你接着领出。</small>
+            </div>
+            <div class="action-buttons">
+              <button class="btn btn-ghost btn-sm" type="button" data-action="chaPass" ${dis}>不叉</button>
+              <button class="btn btn-danger btn-sm" type="button" data-action="cha" ${dis}>叉牌</button>
+            </div>
+          </div>`;
+        return;
+      }
+      if (cha.declined) {
+        bar.innerHTML = '<div class="waiting-actions cha-wait">你已放弃这次叉牌，等待其他玩家…</div>';
+        return;
+      }
+    }
     if (!myTurn) {
       bar.innerHTML = `
         <div class="waiting-actions">
@@ -909,10 +994,13 @@ function renderPhasePanel(snap) {
   if (phase === 'roundEnd') {
     const results = game?.results;
     const stickerName = results?.stickerSeat != null ? playerName(results.stickerSeat) : '';
+    const stickerLoss = results?.mode === 'stickerLoss';
     panel.innerHTML = `
       <p class="panel-kicker">SETTLED · ROUND ${snap.roundNo}</p>
       <h2 class="phase-title">本局结束</h2>
-      <p class="phase-desc"><strong>${esc(results?.winnerName || playerName(game?.winnerSeat))}</strong> 率先出完手牌，收下 ${fmtScore(results?.pot ?? 0)} 分。</p>
+      <p class="phase-desc">${stickerLoss
+        ? `<strong>${esc(stickerName)}</strong> 立棍失手，剩余 ${results.stickerRemaining} 张，其余每家收 ${fmtScore(results.perPlayer)} 分。`
+        : `<strong>${esc(results?.winnerName || playerName(game?.winnerSeat))}</strong> 率先出完手牌，收下 ${fmtScore(results?.pot ?? 0)} 分。`}</p>
       ${results?.stickerSeat != null ? `<div class="phase-info-row"><span>立棍</span><strong class="gold">${esc(stickerName)} · ${results.stickerWon ? '大胜' : '失手'}</strong></div>` : ''}
       <div class="phase-divider"></div>
       <div class="phase-info-row"><span>下一局底倍</span>${stepperMarkup(snap)}</div>
@@ -957,6 +1045,160 @@ function renderLogs(snap) {
   }
 }
 
+function currentTheme(snap = state.snapshot) {
+  return TABLE_THEMES.some((item) => item.id === snap?.theme) ? snap.theme : 'green';
+}
+
+function applyTheme(snap) {
+  const theme = currentTheme(snap);
+  const felt = $('#table-felt');
+  if (felt && felt.dataset.theme !== theme) felt.dataset.theme = theme;
+  const button = document.querySelector('[data-action="themes"]');
+  const meta = TABLE_THEMES.find((item) => item.id === theme);
+  if (button) button.title = `更换桌布 · 当前：${meta?.name || '绿绒牌桌'}`;
+}
+
+function renderChat(snap) {
+  const list = $('#chat-list');
+  if (!list) return;
+  const messages = Array.isArray(snap?.chat) ? snap.chat.slice(-60) : [];
+  if (!messages.length) {
+    list.innerHTML = '<div class="chat-empty">这里可以聊天、发表情；对手也能看到。</div>';
+    return;
+  }
+
+  const atBottom = list.scrollTop + list.clientHeight >= list.scrollHeight - 30;
+  list.innerHTML = messages.map((entry) => {
+    const mine = entry.seat === snap.mySeat;
+    return `
+      <div class="chat-item${mine ? ' is-me' : ''}">
+        <span class="chat-avatar" data-tone="${entry.seat}">${esc(initial(entry.name))}</span>
+        <div class="chat-bubble">
+          <div class="chat-meta"><span>${esc(entry.name)}</span><time>${fmtClock(entry.at)}</time></div>
+          <p>${esc(entry.text)}</p>
+        </div>
+      </div>`;
+  }).join('');
+  if (!state.chatInitialized || atBottom) list.scrollTop = list.scrollHeight;
+  state.chatInitialized = true;
+}
+
+function openThemePicker() {
+  const snap = state.snapshot;
+  if (!snap?.roomId) return;
+  const theme = currentTheme(snap);
+  const host = isHost();
+  openModal(`
+    <div class="modal-card theme-card" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <button class="modal-close" type="button" data-action="close-modal" aria-label="关闭">×</button>
+      <p class="modal-kicker">TABLE STYLE</p>
+      <h2 class="modal-title" id="modal-title">换一张桌子</h2>
+      <p class="modal-lead">${host ? '选一款桌布，全房间立即同步。' : '只有房主可以更换桌布，先看看这一局坐得舒不舒服。'}</p>
+      <div class="theme-grid">
+        ${TABLE_THEMES.map((item) => `
+          <button class="theme-option${item.id === theme ? ' is-active' : ''}" type="button"
+            ${host ? `data-action="set-theme" data-theme="${item.id}"` : 'disabled'}>
+            <span class="theme-swatch" data-swatch="${item.id}" aria-hidden="true"></span>
+            <span class="theme-copy"><strong>${item.name}</strong><small>${item.note}</small></span>
+            ${item.id === theme ? '<span class="theme-check">✓</span>' : ''}
+          </button>`).join('')}
+      </div>
+      ${host ? '<p class="theme-note">桌布会随房间保存，下一局仍然生效。</p>' : ''}
+    </div>`);
+}
+
+async function setTableTheme(themeId) {
+  if (!isHost()) {
+    toast('只有房主可以换桌布', 'error');
+    return;
+  }
+  if (!TABLE_THEMES.some((item) => item.id === themeId)) return;
+  const data = await sendAction({ type: 'setTheme', theme: themeId });
+  if (data) {
+    closeModal();
+    toast(`已换成${TABLE_THEMES.find((item) => item.id === themeId)?.name || '新桌布'}`);
+  }
+}
+
+function sendEmoji(emoji) {
+  if (!emoji) return;
+  sendAction({ type: 'chat', text: emoji });
+}
+
+async function onChatSubmit(event) {
+  event.preventDefault();
+  const input = $('#chat-input');
+  const text = input?.value.trim() || '';
+  if (!text) return;
+  if (text.length > 120) {
+    toast('一次最多发 120 个字', 'error');
+    return;
+  }
+  const data = await sendAction({ type: 'chat', text });
+  if (data && input) {
+    input.value = '';
+    input.focus();
+  }
+}
+
+function dealCardCount(player) {
+  return Math.max(0, Math.min(18, Number(player?.cardCount) || 0));
+}
+
+function runDealAnimation(snap) {
+  const layer = $('#deal-layer');
+  const felt = $('#table-felt');
+  if (!layer || !felt || snap?.phase !== 'declaring') {
+    if (layer && snap?.phase !== 'declaring') layer.innerHTML = '';
+    return;
+  }
+  const players = (snap.players || []).filter(Boolean);
+  const counts = players.map(dealCardCount);
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  if (!total) return;
+  const key = `${snap.roomId}:${snap.roundNo}:${snap.game?.declareEndsAt || ''}:${total}`;
+  if (state.lastDealKey === key) return;
+  state.lastDealKey = key;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+  const layerRect = layer.getBoundingClientRect();
+  const seatCenters = players.map((player) => {
+    const seat = $(`#seat-layer .seat[data-seat="${player.seat}"]`);
+    const target = seat ? $('.seat-cards', seat) || seat : null;
+    const rect = target?.getBoundingClientRect();
+    if (!rect) return { x: layerRect.width / 2, y: layerRect.height / 2 };
+    return {
+      x: rect.left - layerRect.left + rect.width / 2,
+      y: rect.top - layerRect.top + rect.height / 2,
+    };
+  });
+
+  layer.innerHTML = '';
+  let cardIndex = 0;
+  const maxCards = Math.min(total, 54);
+  for (let round = 0; round < 18; round += 1) {
+    for (let seatIndex = 0; seatIndex < players.length; seatIndex += 1) {
+      if (round >= counts[seatIndex]) continue;
+      if (cardIndex >= maxCards) break;
+      const center = seatCenters[seatIndex];
+      const node = document.createElement('span');
+      node.className = 'deal-card';
+      node.style.setProperty('--dx', `${center.x}px`);
+      node.style.setProperty('--dy', `${center.y}px`);
+      node.style.setProperty('--rot', `${(Math.random() * 18 - 9).toFixed(1)}deg`);
+      node.style.animationDelay = `${cardIndex * 55}ms`;
+      layer.appendChild(node);
+      cardIndex += 1;
+    }
+    if (cardIndex >= maxCards) break;
+  }
+  playSound('deal');
+  const cleanupDelay = 900 + cardIndex * 55;
+  window.setTimeout(() => {
+    if (state.lastDealKey === key && layer) layer.innerHTML = '';
+  }, cleanupDelay);
+}
+
 /* =========================================================
    倒计时 / 座位计时条
    ========================================================= */
@@ -975,10 +1217,17 @@ function updateClocks() {
     if (clock) clock.innerHTML = `<strong>${seconds}s</strong> 立棍`;
     $$('[data-clock="declare"]').forEach((el) => { el.textContent = String(seconds); });
   } else if (snap.phase === 'playing' && game?.turnEndsAt) {
-    const seconds = Math.max(0, Math.ceil((game.turnEndsAt - now) / 1000));
+    const cha = game.chaWindow;
+    const iAmActor = cha?.active && cha.actorSeat === snap.mySeat;
+    const deadline = cha?.active && !iAmActor ? cha.endsAt : game.turnEndsAt;
+    const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
     const mine = game.turnSeat === snap.mySeat;
     urgent = seconds <= 8;
-    if (clock) clock.innerHTML = `<strong>${seconds}s</strong> ${mine ? '你的回合' : esc(playerName(game.turnSeat))}`;
+    if (clock) {
+      clock.innerHTML = cha?.active && !iAmActor
+        ? `<strong>${seconds}s</strong> ${cha.eligible ? '叉牌机会' : '等待叉牌'}`
+        : `<strong>${seconds}s</strong> ${mine ? '你的回合' : esc(playerName(game.turnSeat))}`;
+    }
   } else if (snap.phase === 'waiting') {
     if (clock) clock.innerHTML = '<strong>等待</strong> 开局';
   } else if (snap.phase === 'roundEnd') {
@@ -986,15 +1235,18 @@ function updateClocks() {
   }
   if (clock) clock.classList.toggle('is-urgent', urgent);
 
+  const chaActive = snap.phase === 'playing' && game?.chaWindow?.active;
+  const iAmActor = chaActive && game.chaWindow.actorSeat === snap.mySeat;
+  const timerSeat = chaActive && !iAmActor ? game.chaWindow.actorSeat : game?.turnSeat;
   $$('#seat-layer .seat[data-seat]').forEach((seatEl) => {
     const bar = seatEl.querySelector('.seat-timer i');
     if (!bar) return;
     let active = false;
     let ratio = 0;
-    if (snap.phase === 'playing' && game?.turnSeat === Number(seatEl.dataset.seat)) {
+    if (snap.phase === 'playing' && timerSeat === Number(seatEl.dataset.seat)) {
       active = true;
-      const start = Number(game.turnStartedAt || now);
-      const end = Number(game.turnEndsAt || now);
+      const start = Number(chaActive && !iAmActor ? game.chaWindow.startedAt : game.turnStartedAt || now);
+      const end = Number(chaActive && !iAmActor ? game.chaWindow.endsAt : game.turnEndsAt || now);
       ratio = end > start ? Math.max(0, Math.min(1, (end - now) / (end - start))) : 0;
     }
     seatEl.classList.toggle('is-turn', active);
@@ -1042,6 +1294,19 @@ function handleSnapshotEffects(prev, snap) {
     }
   }
 
+  if (game.chaWindow?.active && !prev.game?.chaWindow?.active) {
+    playSound('cha');
+    haptic(18);
+  }
+
+  const lastChat = Array.isArray(snap.chat) ? snap.chat[snap.chat.length - 1] : null;
+  if (lastChat?.id) {
+    if (state.lastChatId != null && lastChat.id !== state.lastChatId && lastChat.seat !== snap.mySeat) {
+      playSound('chat');
+    }
+    state.lastChatId = lastChat.id;
+  }
+
   const announcement = game.announcement;
   if (announcement?.at && announcement.at !== prev.game?.announcement?.at) {
     const key = `${game.round}:${announcement.at}:${announcement.kind || ''}`;
@@ -1084,15 +1349,19 @@ function renderResultModal(snap) {
   if (!results) return;
   const rows = Array.isArray(results.rows) ? results.rows : [];
   const stickerName = results.stickerSeat != null ? playerName(results.stickerSeat) : '';
+  const stickerLoss = results.mode === 'stickerLoss';
+  const beneficiaryCount = Math.max(1, rows.length - 1);
 
   root.innerHTML = `
     <div class="result-card" role="dialog" aria-modal="true" aria-labelledby="result-title">
       <button class="result-close" type="button" data-action="close-results" aria-label="关闭结算">×</button>
       ${results.stickerSeat != null ? `<div class="result-sticker-badge ${results.stickerWon ? 'is-win' : 'is-lose'}">立棍 · ${results.stickerWon ? '大胜' : '失手'} · ${esc(stickerName)}</div>` : ''}
       <p class="result-eyebrow">ROUND ${snap.roundNo} · SETTLEMENT</p>
-      <h2 class="result-title" id="result-title"><span>${esc(results.winnerName || playerName(results.winnerSeat))}</span> 收下底池</h2>
-      <p class="result-subtitle">先出完手牌者获胜 · 其余 ${Math.max(1, rows.length - 1)} 家按剩余手牌付分</p>
-      <div class="result-pot"><span>本局底池</span><b>+${fmtScore(results.pot)}</b></div>
+      <h2 class="result-title" id="result-title"><span>${esc(stickerLoss ? stickerName : results.winnerName || playerName(results.winnerSeat))}</span> ${stickerLoss ? '立棍失手' : '收下底池'}</h2>
+      <p class="result-subtitle">${stickerLoss
+        ? `立棍者剩余 ${results.stickerRemaining} 张，其余 ${beneficiaryCount} 家各收 ${fmtScore(results.perPlayer)} 分`
+        : `先出完手牌者获胜 · 其余 ${beneficiaryCount} 家按剩余手牌付分`}</p>
+      <div class="result-pot"><span>${stickerLoss ? '其余每家获得' : '本局底池'}</span><b>+${fmtScore(stickerLoss ? results.perPlayer : results.pot)}</b></div>
       <div class="result-table">
         <div class="result-row result-head">
           <span>玩家</span><span>剩牌</span><span>倍率</span><span>本局</span><span>总分</span>
@@ -1121,7 +1390,9 @@ function renderResultModal(snap) {
         <button class="btn btn-ghost" type="button" data-action="close-results">先看看牌桌</button>
         ${isHost() ? `<button class="btn btn-primary" type="button" data-action="start">再来一局</button>` : ''}
       </div>
-      <p class="result-hint">分数跨局累计 · 底倍 ${fmtScore(results.baseMultiplier)} · 房主可调整下一局倍率</p>
+      <p class="result-hint">${stickerLoss
+        ? `立棍赔付按双倍计算 · 共分出 ${fmtScore(results.pot)} 分 · 分数跨局累计`
+        : `分数跨局累计 · 底倍 ${fmtScore(results.baseMultiplier)} · 房主可调整下一局倍率`}</p>
     </div>`;
 
   root.classList.remove('hidden');
@@ -1293,6 +1564,9 @@ const SOUND_NOTES = {
   stick: [[330, 0.1], [440, 0.1], [660, 0.15]],
   win: [[523, 0.09], [659, 0.09], [784, 0.12], [1047, 0.2]],
   special: [[880, 0.06], [1175, 0.1], [1397, 0.12]],
+  deal: [[392, 0.025], [523, 0.03]],
+  chat: [[740, 0.035], [988, 0.05]],
+  cha: [[440, 0.04], [660, 0.05], [990, 0.09]],
 };
 
 function initAudio() {
@@ -1629,6 +1903,14 @@ function showHome() {
   if (phasePanel) phasePanel.innerHTML = '';
   const logList = $('#log-list');
   if (logList) logList.innerHTML = '';
+  const chatList = $('#chat-list');
+  if (chatList) chatList.innerHTML = '<div class="chat-empty">这里可以聊天、发表情；对手也能看到。</div>';
+  const dealLayer = $('#deal-layer');
+  if (dealLayer) dealLayer.innerHTML = '';
+  const felt = $('#table-felt');
+  if (felt) felt.dataset.theme = 'green';
+  state.chatInitialized = false;
+  state.lastChatId = null;
   const trickArea = $('#trick-area');
   if (trickArea) trickArea.innerHTML = '<div class="trick-placeholder"><span class="trick-emblem">144</span><p>等待开局</p></div>';
   const trickCaption = $('#trick-caption');
@@ -1667,7 +1949,10 @@ function enterRoom(token, snapshot) {
   state.lastHandSignature = '';
   state.lastAnnouncementKey = '';
   state.lastSpecialKey = '';
+  state.lastDealKey = null;
   state.logInitialized = false;
+  state.chatInitialized = false;
+  state.lastChatId = null;
   state.resultShownKey = null;
   state.resultClosedKey = null;
   state.moveCache = null;
@@ -1717,6 +2002,7 @@ function bindEvents() {
   document.addEventListener('submit', (event) => {
     if (event.target?.id === 'score-form') setScore(event);
   });
+  $('#chat-form')?.addEventListener('submit', onChatSubmit);
 
   $('#room-code-input')?.addEventListener('input', (event) => {
     const input = event.currentTarget;
@@ -1835,6 +2121,12 @@ function onDocumentClick(event) {
 
   if (action === 'rules') {
     openRules();
+  } else if (action === 'themes') {
+    openThemePicker();
+  } else if (action === 'set-theme') {
+    setTableTheme(target.dataset.theme);
+  } else if (action === 'emoji') {
+    sendEmoji(target.dataset.emoji || '');
   } else if (action === 'sound') {
     toggleSound();
   } else if (action === 'leave') {
@@ -1872,6 +2164,10 @@ function onDocumentClick(event) {
     playSelected();
   } else if (action === 'pass') {
     passTurn();
+  } else if (action === 'cha') {
+    sendAction({ type: 'cha' });
+  } else if (action === 'chaPass') {
+    sendAction({ type: 'chaPass' });
   } else if (action === 'view-results') {
     reopenResult();
   } else if (action === 'close-results') {

@@ -1,6 +1,6 @@
 {
   "name": "game-144",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "144 - 2–4 人实时在线扑克游戏",

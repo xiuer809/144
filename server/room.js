@@ -18,7 +18,10 @@ export const MIN_PLAYERS = 2;
 export const TURN_MS = 40_000;
 export const DECLARE_MS = 16_000;
 export const HOST_TAKEOVER_MS = 30_000;
+export const CHA_MS = 6_000;
+export const TABLE_THEMES = ['green', 'wood', 'dining', 'bed', 'sunset'];
 const MAX_LOG = 36;
+const MAX_CHAT = 80;
 
 const BOT_NAMES = ['阿七', '小满', '老K', '纸鸢', '青柠', '黑桃Q', '南风', '小六'];
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -289,6 +292,26 @@ export class RoomManager {
         result = { ok: true };
         break;
       }
+      case 'cha': {
+        room.playCha(player);
+        result = { ok: true };
+        break;
+      }
+      case 'chaPass': {
+        room.declineCha(player);
+        result = { ok: true };
+        break;
+      }
+      case 'chat': {
+        const entry = room.pushChat(player, payload.text);
+        result = { ok: true, chat: entry };
+        break;
+      }
+      case 'setTheme': {
+        room.setTheme(player, String(payload.theme || ''));
+        result = { ok: true };
+        break;
+      }
       default:
         throw new Error('未知操作');
     }
@@ -383,6 +406,8 @@ export class Room {
     this.twoPlayerHalves = null;
     this.twoPlayerHalfIndex = 0;
     this.notices = [];
+    this.theme = 'green';
+    this.chat = [];
   }
 
   playerById(id) {
@@ -429,6 +454,30 @@ export class Room {
   pushNotice(text) {
     this.notices.push({ text, at: nowMs() });
     this.notices = this.notices.slice(-10);
+  }
+
+  pushChat(player, raw) {
+    const text = String(raw ?? '')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120);
+    if (!text) throw new Error('消息不能为空');
+    const at = nowMs();
+    if (player.lastChatAt && at - player.lastChatAt < 800) {
+      throw new Error('说得太快了，歇一秒再发');
+    }
+    player.lastChatAt = at;
+    const entry = { id: randomId(5), seat: player.seat, name: player.name, text, at };
+    this.chat.push(entry);
+    this.chat = this.chat.slice(-MAX_CHAT);
+    return entry;
+  }
+
+  setTheme(player, theme) {
+    if (player.id !== this.hostId) throw new Error('只有房主可以更换桌布');
+    if (!TABLE_THEMES.includes(theme)) throw new Error('没有这款桌布');
+    this.theme = theme;
   }
 
   host() {
@@ -527,7 +576,9 @@ export class Room {
       currentPlay: null,
       lastPlay: null,
       passedSeats: [],
+      chaWindow: null,
       lastActions: {},
+      lastPlayed: {},
       logs: [],
       announcement: null,
       results: null,
@@ -685,6 +736,11 @@ export class Room {
   tickPlaying(now) {
     const game = this.game;
     if (!game || this.phase !== 'playing') return;
+    if (game.chaWindow) {
+      const changed = this.tickChaWindow(now);
+      if (changed) this.emitNow();
+      return;
+    }
     const turnPlayer = this.seats[game.turnSeat];
     if (!turnPlayer) return;
     if (turnPlayer.isBot) {
@@ -745,6 +801,163 @@ export class Room {
     this.emitNow();
   }
 
+  chaEligibleSeats(actorSeat, rank) {
+    const seats = [];
+    for (const player of this.activePlayers()) {
+      if (player.seat === actorSeat) continue;
+      const count = this.game.hands[player.seat].filter((card) => card.rank === rank).length;
+      if (count >= 2) seats.push(player.seat);
+    }
+    return seats;
+  }
+
+  maybeStartChaWindow(player, combo) {
+    const game = this.game;
+    if (!game || combo.type !== 'single' || combo.special) return false;
+    // 已经出完牌就是一局结束，不再给其他人叉牌窗口。
+    if (game.hands[player.seat].length === 0) return false;
+    const eligibleSeats = this.chaEligibleSeats(player.seat, combo.rank);
+    if (!eligibleSeats.length) return false;
+
+    const at = nowMs();
+    const botPlans = new Map();
+    for (const seat of eligibleSeats) {
+      const bot = this.seats[seat];
+      if (!bot?.isBot) continue;
+      botPlans.set(seat, {
+        at: at + 900 + Math.floor(Math.random() * 1_600),
+        wants: Math.random() < 0.58,
+      });
+    }
+
+    game.chaWindow = {
+      actorSeat: player.seat,
+      play: { seat: player.seat, combo, at },
+      eligibleSeats,
+      declined: new Set(),
+      botPlans,
+      startedAt: at,
+      endsAt: at + CHA_MS,
+      nextSeat: this.nextSeat(player.seat),
+      beforeCount: game.hands[player.seat].length + combo.cards.length,
+    };
+    game.passedSeats = [];
+    game.announcement = null;
+    game.currentPlay = null;
+    game.lastPlay = null;
+    game.turnSeat = null;
+    game.turnStartedAt = at;
+    game.turnEndsAt = at + CHA_MS;
+    game.botActAt = null;
+    return true;
+  }
+
+  resolveChaWindow() {
+    const game = this.game;
+    const window = game?.chaWindow;
+    if (!window) return;
+    const play = window.play;
+    game.chaWindow = null;
+    game.currentPlay = { ...play };
+    game.lastPlay = { ...play };
+    game.passedSeats = [];
+    game.lastActions[play.seat] = makeLastAction(play.combo.label, 'play', {
+      cards: play.combo.cards.map((card) => ({ ...card })),
+      combo: cloneCombo(play.combo),
+    });
+    game.lastPlayed[play.seat] = play.combo.cards.map((card) => ({ ...card }));
+    game.announcement = null;
+
+    if (game.hands[play.seat].length === 0) {
+      this.finishRound(play.seat);
+      return;
+    }
+    const actor = this.seats[play.seat];
+    this.addGameLog(`${actor.name} 打出 ${play.combo.label}`, 'play', play.seat);
+    this.setTurn(window.nextSeat);
+  }
+
+  playCha(player) {
+    if (this.phase !== 'playing' || !this.game) throw new Error('现在不能叉牌');
+    const game = this.game;
+    const window = game.chaWindow;
+    if (!window) throw new Error('现在没有可以叉的单牌');
+    if (!window.eligibleSeats.includes(player.seat)) throw new Error('你手里没有能叉的对子');
+    if (window.declined.has(player.seat)) throw new Error('你已经放弃叉牌了');
+
+    const rank = window.play.combo.rank;
+    const hand = game.hands[player.seat];
+    const pair = hand.filter((card) => card.rank === rank).slice(0, 2);
+    if (pair.length < 2) throw new Error('你手里没有能叉的对子');
+    const combo = classifyPlay(pair, window.play);
+    if (!combo || combo.special !== 'cha') throw new Error('这对牌不能叉');
+
+    // 叉牌者的对子拿走，出单牌者的那张牌退回手里。
+    game.hands[player.seat] = sortCards(removeCards(hand, pair));
+    const actorHand = game.hands[window.actorSeat];
+    game.hands[window.actorSeat] = sortCards([...actorHand, ...window.play.combo.cards]);
+
+    const play = { seat: player.seat, combo, at: nowMs() };
+    game.chaWindow = null;
+    game.currentPlay = play;
+    game.lastPlay = play;
+    game.passedSeats = [];
+    game.announcement = null;
+    game.lastActions[window.actorSeat] = makeLastAction('被叉牌', 'cha');
+    delete game.lastPlayed[window.actorSeat];
+    game.lastActions[player.seat] = makeLastAction(combo.label, 'play', {
+      cards: combo.cards.map((card) => ({ ...card })),
+      combo: cloneCombo(combo),
+    });
+    game.lastPlayed[player.seat] = combo.cards.map((card) => ({ ...card }));
+    this.addGameLog(`${player.name} 叉牌！抢走牌权，${this.seats[window.actorSeat].name} 的单牌被收回。`, 'special', player.seat);
+
+    if (game.hands[player.seat].length === 0) {
+      this.finishRound(player.seat);
+      return;
+    }
+    this.setTurn(this.nextSeat(player.seat));
+  }
+
+  declineCha(player) {
+    if (this.phase !== 'playing' || !this.game?.chaWindow) return;
+    const window = this.game.chaWindow;
+    if (!window.eligibleSeats.includes(player.seat)) return;
+    window.declined.add(player.seat);
+    if (window.eligibleSeats.every((seat) => window.declined.has(seat))) {
+      this.resolveChaWindow();
+    }
+  }
+
+  tickChaWindow(now) {
+    const game = this.game;
+    const window = game?.chaWindow;
+    if (!window) return false;
+    let changed = false;
+
+    for (const [seat, plan] of window.botPlans) {
+      const bot = this.seats[seat];
+      if (!bot?.isBot || window.declined.has(seat) || now < plan.at) continue;
+      changed = true;
+      if (plan.wants) {
+        try {
+          this.playCha(bot);
+          return true;
+        } catch {
+          // 机器人判断失误时自动放弃，继续等其他人。
+        }
+      }
+      window.declined.add(seat);
+    }
+
+    if (!game.chaWindow) return true;
+    if (window.eligibleSeats.every((seat) => window.declined.has(seat)) || now >= window.endsAt) {
+      this.resolveChaWindow();
+      return true;
+    }
+    return changed;
+  }
+
   playCards(player, cardIds, { bot = false, timeout = false } = {}) {
     if (this.phase !== 'playing' || !this.game) throw new Error('现在不能出牌');
     const game = this.game;
@@ -767,12 +980,19 @@ export class Room {
     }
 
     game.hands[player.seat] = removeCards(hand, selected);
+    // 单牌落下后先给其他有同点数对子的玩家一个“抢叉”窗口。
+    // 窗口内不写 lastPlay/lastAction，非相关玩家的快照会被隐藏这张牌。
+    if (this.maybeStartChaWindow(player, combo)) return;
     const play = { seat: player.seat, combo, at: nowMs() };
     game.lastPlay = play;
     game.currentPlay = play;
     game.passedSeats = [];
     game.announcement = null;
-    game.lastActions[player.seat] = makeLastAction(combo.label, 'play');
+    game.lastActions[player.seat] = makeLastAction(combo.label, 'play', {
+      cards: combo.cards.map((card) => ({ ...card })),
+      combo: cloneCombo(combo),
+    });
+    game.lastPlayed[player.seat] = combo.cards.map((card) => ({ ...card }));
     this.addGameLog(`${player.name} 打出 ${combo.label}`, 'play', player.seat);
 
     if (game.hands[player.seat].length === 0) {
@@ -823,6 +1043,7 @@ export class Room {
     const game = this.game;
     if (!game || this.phase === 'roundEnd') return;
     this.phase = 'roundEnd';
+    game.chaWindow = null;
     game.turnSeat = null;
     game.turnEndsAt = null;
     game.botActAt = null;
@@ -834,44 +1055,78 @@ export class Room {
     const stickerWon = stickerSeat !== null && stickerSeat === winnerSeat;
     const base = game.baseMultiplier;
     const rows = [];
+    const activePlayers = this.activePlayers();
+    const mode = stickerSeat === null ? 'normal' : stickerWon ? 'stickerWin' : 'stickerLoss';
     let pot = 0;
+    let perPlayer = 0;
+    let stickerRemaining = 0;
 
-    for (const player of this.activePlayers()) {
-      const remaining = game.hands[player.seat].length;
-      if (player.seat === winnerSeat) {
+    if (mode === 'stickerLoss') {
+      // 立棍者输了：其余每家都从立棍者剩余手牌获得双倍分，赢家也不再收其他人的剩牌分。
+      const sticker = this.seats[stickerSeat];
+      stickerRemaining = game.hands[stickerSeat].length;
+      perPlayer = stickerRemaining * base * 2;
+      const beneficiaries = activePlayers.filter((player) => player.seat !== stickerSeat);
+      const totalLoss = perPlayer * beneficiaries.length;
+      pot = totalLoss;
+      sticker.score -= totalLoss;
+      rows.push({
+        seat: sticker.seat,
+        name: sticker.name,
+        isBot: sticker.isBot,
+        remaining: stickerRemaining,
+        rate: 2,
+        delta: -totalLoss,
+        scoreBefore: sticker.score + totalLoss,
+      });
+      for (const player of beneficiaries) {
+        player.score += perPlayer;
+        rows.push({
+          seat: player.seat,
+          name: player.name,
+          isBot: player.isBot,
+          remaining: game.hands[player.seat].length,
+          rate: 2,
+          delta: perPlayer,
+          scoreBefore: player.score - perPlayer,
+        });
+      }
+    } else {
+      for (const player of activePlayers) {
+        const remaining = game.hands[player.seat].length;
+        if (player.seat === winnerSeat) {
+          rows.push({
+            seat: player.seat,
+            name: player.name,
+            isBot: player.isBot,
+            remaining,
+            rate: 0,
+            delta: 0,
+            scoreBefore: player.score,
+          });
+          continue;
+        }
+        const rate = mode === 'stickerWin' ? 2 : 1;
+        const loss = remaining * base * rate;
+        player.score -= loss;
+        pot += loss;
         rows.push({
           seat: player.seat,
           name: player.name,
           isBot: player.isBot,
           remaining,
-          rate: 0,
-          delta: 0,
-          scoreBefore: player.score,
+          rate,
+          delta: -loss,
+          scoreBefore: player.score + loss,
         });
-        continue;
       }
-      let rate = 1;
-      if (stickerSeat !== null) {
-        if (stickerWon) rate = 2;
-        else if (player.seat === stickerSeat) rate = 2;
-      }
-      const loss = remaining * base * rate;
-      player.score -= loss;
-      pot += loss;
-      rows.push({
-        seat: player.seat,
-        name: player.name,
-        isBot: player.isBot,
-        remaining,
-        rate,
-        delta: -loss,
-        scoreBefore: player.score + loss,
-      });
+      winner.score += pot;
+      const winnerRow = rows.find((row) => row.seat === winnerSeat);
+      winnerRow.delta = pot;
+      winnerRow.scoreBefore = winner.score - pot;
     }
-    winner.score += pot;
-    const winnerRow = rows.find((row) => row.seat === winnerSeat);
-    winnerRow.delta = pot;
-    winnerRow.scoreBefore = winner.score - pot;
+
+    rows.sort((a, b) => a.seat - b.seat);
     for (const row of rows) row.scoreAfter = this.seats[row.seat].score;
 
     game.results = {
@@ -879,23 +1134,27 @@ export class Room {
       winnerName: winner.name,
       stickerSeat,
       stickerWon,
+      mode,
       baseMultiplier: base,
       pot,
+      perPlayer,
+      stickerRemaining,
       rows,
       finishedAt: game.finishedAt,
     };
     game.lastActions[winnerSeat] = makeLastAction('出完啦！', 'win');
-    this.addGameLog(
-      `${winner.name} 率先出完牌，本局结束，赢得 ${pot} 分。`,
-      'win',
-      winnerSeat,
-    );
-    if (stickerSeat !== null) {
-      const loserCount = Math.max(1, this.activePlayers().length - 1);
+    this.addGameLog(`${winner.name} 率先出完牌，本局结束。`, 'win', winnerSeat);
+    if (mode === 'stickerWin') {
+      const loserCount = Math.max(1, activePlayers.length - 1);
       this.addGameLog(
-        stickerWon
-          ? `立棍大胜！其余 ${loserCount} 家按双倍向 ${winner.name} 付分。`
-          : `立棍失败！立棍者 ${this.seats[stickerSeat].name} 的失分翻倍。`,
+        `立棍大胜！其余 ${loserCount} 家按双倍向 ${winner.name} 付分。`,
+        'stake',
+        stickerSeat,
+      );
+    } else if (mode === 'stickerLoss') {
+      const beneficiaryCount = Math.max(1, activePlayers.length - 1);
+      this.addGameLog(
+        `立棍失败！${this.seats[stickerSeat].name} 剩余 ${stickerRemaining} 张，按双倍向其余 ${beneficiaryCount} 家各赔 ${perPlayer} 分，共 ${pot} 分。`,
         'stake',
         stickerSeat,
       );
@@ -906,8 +1165,33 @@ export class Room {
     const game = this.game;
     const now = nowMs();
     const me = viewer || this.seats.find((p) => p && !p.isBot) || null;
+    const viewerSeat = me?.seat ?? null;
+    const chaWindow = game?.chaWindow || null;
+    const isChaActor = Boolean(chaWindow && viewerSeat === chaWindow.actorSeat);
+    const isChaEligible = Boolean(
+      chaWindow && viewerSeat != null && chaWindow.eligibleSeats.includes(viewerSeat),
+    );
+    const pendingPlay = chaWindow ? serializePlay(chaWindow.play) : null;
+    const hidePending = Boolean(chaWindow && !isChaActor && !isChaEligible);
+    const visiblePending = chaWindow && !hidePending ? pendingPlay : null;
+    const lastActionsView = {};
+    for (const [seat, action] of Object.entries(game?.lastActions || {})) {
+      lastActionsView[seat] = { ...action };
+    }
+    if (chaWindow) {
+      lastActionsView[chaWindow.actorSeat] = isChaActor
+        ? {
+            text: chaWindow.play.combo.label,
+            kind: 'play',
+            at: chaWindow.play.at,
+            cards: chaWindow.play.combo.cards.map((card) => ({ ...card })),
+            combo: cloneCombo(chaWindow.play.combo),
+          }
+        : { text: '思考中…', kind: 'thinking', at: chaWindow.startedAt };
+    }
     const playerView = (p) => {
       if (!p) return null;
+      const hiddenActorCount = chaWindow && p.seat === chaWindow.actorSeat && !isChaActor;
       return {
         id: p.id,
         name: p.name,
@@ -918,8 +1202,17 @@ export class Room {
         isHost: p.id === this.hostId,
         ready: Boolean(game?.declareReady?.has(p.seat)),
         sticker: game?.stickerSeat === p.seat,
-        cardCount: game ? game.hands[p.seat].length : 0,
-        lastAction: game?.lastActions?.[p.seat] || null,
+        cardCount: game
+          ? hiddenActorCount
+            ? chaWindow.beforeCount
+            : game.hands[p.seat].length
+          : 0,
+        lastAction: chaWindow
+          ? lastActionsView[p.seat] || null
+          : game?.lastActions?.[p.seat] || null,
+        lastPlayed: chaWindow && p.seat === chaWindow.actorSeat
+          ? []
+          : (game?.lastPlayed?.[p.seat] || []).map((card) => ({ ...card })),
         isWinner: game?.results?.winnerSeat === p.seat,
       };
     };
@@ -942,11 +1235,13 @@ export class Room {
       mySeat: me?.seat ?? null,
       roundNo: this.roundNo,
       scoreEditable: this.phase === 'waiting' && this.roundNo === 0,
+      theme: this.theme || 'green',
       config: {
         baseMultiplier: this.multiplier,
         roundMultiplier: game?.baseMultiplier ?? this.multiplier,
       },
       notices: this.notices.slice(-10),
+      chat: this.chat.slice(-60).map((entry) => ({ ...entry })),
       hand: me && game ? sortCards(game.hands[me.seat]) : [],
       players: this.seats.map(playerView),
       game: game
@@ -960,18 +1255,35 @@ export class Room {
             heartSeat: game.heartSeat,
             openingSeat: game.openingSeat,
             firstSeat: game.firstSeat,
-            turnSeat: game.turnSeat,
-            currentPlay: serializePlay(game.currentPlay),
-            lastPlay: serializePlay(game.lastPlay),
-            passedSeats: [...game.passedSeats],
-            turnEndsAt: game.turnEndsAt,
-            turnStartedAt: game.turnStartedAt,
+            turnSeat: chaWindow
+              ? isChaActor
+                ? chaWindow.nextSeat
+                : chaWindow.actorSeat
+              : game.turnSeat,
+            currentPlay: chaWindow
+              ? visiblePending
+              : serializePlay(game.currentPlay),
+            lastPlay: chaWindow
+              ? visiblePending
+              : serializePlay(game.lastPlay),
+            passedSeats: chaWindow ? [] : [...game.passedSeats],
+            turnEndsAt: chaWindow ? chaWindow.endsAt : game.turnEndsAt,
+            turnStartedAt: chaWindow ? chaWindow.startedAt : game.turnStartedAt,
             declareEndsAt: game.declareEndsAt,
             declareReadySeats: game.declareReady ? [...game.declareReady] : [],
             logs: game.logs.map((entry) => ({ ...entry })),
-            lastActions: Object.fromEntries(
-              Object.entries(game.lastActions || {}).map(([seat, action]) => [seat, { ...action }]),
-            ),
+            lastActions: lastActionsView,
+            chaWindow: chaWindow && (isChaActor || isChaEligible)
+              ? {
+                  active: true,
+                  eligible: isChaEligible && !chaWindow.declined.has(viewerSeat),
+                  declined: isChaEligible && chaWindow.declined.has(viewerSeat),
+                  actorSeat: chaWindow.actorSeat,
+                  rank: chaWindow.play.combo.rank,
+                  endsAt: chaWindow.endsAt,
+                  startedAt: chaWindow.startedAt,
+                }
+              : null,
             announcement: game.announcement && game.announcement.expiresAt > now
               ? { ...game.announcement }
               : null,

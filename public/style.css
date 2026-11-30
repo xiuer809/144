@@ -3615,6 +3615,701 @@ a {
   }
 }
 
+/* =========================================================
+   v0.3：桌布、聊天、叉牌、发牌、牌权提示
+   ========================================================= */
+
+/* ---------- 五种桌布 ---------- */
+
+.table-felt {
+  transition: background 0.4s ease, box-shadow 0.4s ease;
+}
+
+.table-felt[data-theme="wood"] {
+  background:
+    radial-gradient(ellipse at 24% 18%, rgba(164, 112, 63, 0.22), transparent 48%),
+    repeating-linear-gradient(92deg, rgba(255, 225, 185, 0.035) 0 2px, transparent 2px 19px),
+    repeating-linear-gradient(4deg, rgba(0, 0, 0, 0.12) 0 3px, transparent 3px 27px),
+    linear-gradient(145deg, #4b2f1e, #24140d);
+  box-shadow:
+    inset 0 0 100px rgba(0, 0, 0, 0.45),
+    inset 0 0 0 1px rgba(255, 225, 185, 0.07);
+}
+
+.table-felt[data-theme="wood"]::before {
+  opacity: 0.32;
+  background-image: repeating-linear-gradient(88deg, transparent 0 18px, rgba(0, 0, 0, 0.28) 19px 20px);
+  background-size: auto;
+}
+
+.table-felt[data-theme="dining"] {
+  background:
+    radial-gradient(ellipse at 50% 44%, rgba(149, 139, 95, 0.16), transparent 58%),
+    repeating-linear-gradient(0deg, rgba(245, 232, 196, 0.055) 0 10px, transparent 10px 34px),
+    repeating-linear-gradient(90deg, rgba(245, 232, 196, 0.055) 0 10px, transparent 10px 34px),
+    linear-gradient(145deg, #37402f, #1e261b);
+  box-shadow:
+    inset 0 0 110px rgba(0, 0, 0, 0.38),
+    inset 0 0 0 1px rgba(245, 232, 196, 0.08);
+}
+
+.table-felt[data-theme="dining"]::before {
+  opacity: 0.26;
+  background-image:
+    linear-gradient(45deg, transparent 46%, rgba(245, 232, 196, 0.28) 47% 53%, transparent 54%);
+  background-size: 34px 34px;
+}
+
+.table-felt[data-theme="bed"] {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(187, 166, 214, 0.2), transparent 55%),
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.04) 0 2px, transparent 2px 32px),
+    repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.035) 0 2px, transparent 2px 32px),
+    linear-gradient(145deg, #3d3152, #201a2e);
+  box-shadow:
+    inset 0 0 110px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px rgba(231, 220, 246, 0.08);
+}
+
+.table-felt[data-theme="bed"]::before {
+  opacity: 0.22;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.25) 0.7px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.table-felt[data-theme="sunset"] {
+  background:
+    radial-gradient(ellipse at 72% 8%, rgba(255, 172, 108, 0.35), transparent 48%),
+    radial-gradient(ellipse at 12% 92%, rgba(91, 72, 144, 0.45), transparent 55%),
+    linear-gradient(155deg, #6c3b32 0%, #39283b 50%, #1a2034 100%);
+  box-shadow:
+    inset 0 0 110px rgba(0, 0, 0, 0.34),
+    inset 0 0 0 1px rgba(255, 213, 168, 0.1);
+}
+
+.table-felt[data-theme="sunset"]::before {
+  opacity: 0.18;
+  background-image: repeating-linear-gradient(115deg, rgba(255, 205, 150, 0.2) 0 1px, transparent 1px 40px);
+  background-size: auto;
+}
+
+/* ---------- 桌布选择 ---------- */
+
+.theme-card {
+  max-width: 620px;
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.theme-option {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 64px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  color: var(--cream);
+  background: rgba(255, 255, 255, 0.035);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+}
+
+.theme-option:hover:not(:disabled) {
+  border-color: rgba(229, 191, 123, 0.5);
+  background: rgba(229, 191, 123, 0.08);
+  transform: translateY(-2px);
+}
+
+.theme-option.is-active {
+  border-color: var(--gold);
+  background: rgba(229, 191, 123, 0.1);
+}
+
+.theme-option:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.theme-swatch {
+  display: block;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 46px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.28);
+}
+
+.theme-swatch[data-swatch="green"] {
+  background: linear-gradient(145deg, #17634c, #0a3328);
+}
+
+.theme-swatch[data-swatch="wood"] {
+  background: repeating-linear-gradient(95deg, #6b4528 0 5px, #4a2d1b 5px 7px);
+}
+
+.theme-swatch[data-swatch="dining"] {
+  background:
+    repeating-linear-gradient(0deg, rgba(245, 232, 196, 0.18) 0 4px, transparent 4px 12px),
+    repeating-linear-gradient(90deg, rgba(245, 232, 196, 0.18) 0 4px, transparent 4px 12px),
+    #37402f;
+}
+
+.theme-swatch[data-swatch="bed"] {
+  background:
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.08) 0 2px, transparent 2px 10px),
+    #3d3152;
+}
+
+.theme-swatch[data-swatch="sunset"] {
+  background: linear-gradient(155deg, #d8875d, #6c3b32 45%, #20203a);
+}
+
+.theme-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.theme-copy strong {
+  font-size: 12px;
+}
+
+.theme-copy small {
+  color: var(--muted-2);
+  font-size: 10px;
+}
+
+.theme-check {
+  margin-left: auto;
+  color: var(--gold);
+  font-size: 14px;
+}
+
+.theme-note {
+  margin: 14px 0 0;
+  color: var(--muted-2);
+  font-size: 10px;
+  text-align: center;
+}
+
+/* ---------- 上轮出牌小牌 ---------- */
+
+.seat-last-play {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  z-index: 5;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 6px;
+  border: 1px solid rgba(229, 191, 123, 0.18);
+  border-radius: 8px;
+  background: rgba(4, 20, 15, 0.78);
+  box-shadow: 0 7px 16px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  transform: translateX(-50%);
+  backdrop-filter: blur(8px);
+}
+
+.seat-bottom .seat-last-play {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.pcard.is-mini {
+  width: 30px;
+  height: 42px;
+  border-radius: 5px;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
+.pcard.is-mini .corner {
+  top: 2px;
+  left: 3px;
+  font-size: 8px;
+}
+
+.pcard.is-mini .corner i,
+.pcard.is-mini .corner small {
+  margin-top: 0;
+  font-size: 6px;
+}
+
+.pcard.is-mini .corner.bottom {
+  top: auto;
+  right: 3px;
+  bottom: 2px;
+  left: auto;
+}
+
+.pcard.is-mini .center-suit {
+  font-size: 14px;
+}
+
+.pcard.is-mini .joker-corner {
+  top: 2px;
+  left: 3px;
+  font-size: 8px;
+}
+
+.pcard.is-mini .joker-center .joker-glyph {
+  font-size: 13px;
+}
+
+.pcard.is-mini .joker-center .joker-word {
+  display: none;
+}
+
+.mini-more {
+  align-self: center;
+  color: var(--gold);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+/* ---------- 聊天气泡 ---------- */
+
+.chat-panel {
+  display: flex;
+  flex: 0 1 232px;
+  flex-direction: column;
+  min-height: 174px;
+  max-height: 260px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: linear-gradient(165deg, rgba(15, 46, 36, 0.62), rgba(5, 25, 19, 0.84));
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+  backdrop-filter: blur(16px);
+}
+
+.chat-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 56px;
+  padding: 10px 12px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-empty {
+  margin: auto 0;
+  padding: 8px 0;
+  color: var(--muted-2);
+  font-size: 10px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.chat-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.chat-item.is-me {
+  flex-direction: row-reverse;
+}
+
+.chat-avatar {
+  display: grid;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: #10241d;
+  background: #d5b779;
+  font-size: 9px;
+  font-weight: 800;
+  place-items: center;
+}
+
+.chat-avatar[data-tone="1"] {
+  background: #a8d9c2;
+}
+
+.chat-avatar[data-tone="2"] {
+  background: #e6b4a5;
+}
+
+.chat-avatar[data-tone="3"] {
+  background: #b8c9e8;
+}
+
+.chat-bubble {
+  max-width: calc(100% - 32px);
+  padding: 5px 8px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 3px 10px 10px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.chat-item.is-me .chat-bubble {
+  border-color: rgba(229, 191, 123, 0.2);
+  border-radius: 10px 3px 10px 10px;
+  background: rgba(229, 191, 123, 0.1);
+}
+
+.chat-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--muted-2);
+  font-size: 8px;
+}
+
+.chat-meta span {
+  color: var(--cream-dim);
+  font-weight: 700;
+}
+
+.chat-meta time {
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-bubble p {
+  margin: 2px 0 0;
+  color: var(--cream);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.emoji-row {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 3px;
+  padding: 0 9px 5px;
+}
+
+.emoji-row button {
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.emoji-row button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.chat-form {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  padding: 7px 9px 9px;
+  border-top: 1px solid var(--line);
+}
+
+.chat-form input {
+  min-width: 0;
+  flex: 1;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  outline: none;
+  color: var(--cream);
+  background: rgba(0, 0, 0, 0.22);
+  font-size: 12px;
+}
+
+.chat-form input:focus {
+  border-color: rgba(229, 191, 123, 0.55);
+}
+
+.chat-form button {
+  flex: 0 0 auto;
+  min-width: 42px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid rgba(229, 191, 123, 0.25);
+  border-radius: 8px;
+  color: var(--gold);
+  background: rgba(229, 191, 123, 0.08);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+/* ---------- 叉牌操作 ---------- */
+
+.cha-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid rgba(229, 191, 123, 0.36);
+  border-radius: 11px;
+  background:
+    linear-gradient(90deg, rgba(229, 191, 123, 0.12), rgba(229, 191, 123, 0.035)),
+    rgba(8, 26, 20, 0.68);
+}
+
+.cha-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cha-kicker {
+  color: var(--gold);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.cha-callout strong {
+  color: var(--cream);
+  font-size: 13px;
+}
+
+.cha-callout small {
+  color: var(--muted-2);
+  font-size: 10px;
+}
+
+.cha-wait {
+  gap: 5px;
+}
+
+/* ---------- 发牌动画 ---------- */
+
+.deal-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.deal-card {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 48px;
+  border: 1px solid rgba(229, 191, 123, 0.55);
+  border-radius: 5px;
+  opacity: 0;
+  background:
+    linear-gradient(45deg, transparent 42%, rgba(229, 191, 123, 0.32) 43% 57%, transparent 58%),
+    linear-gradient(-45deg, transparent 42%, rgba(229, 191, 123, 0.32) 43% 57%, transparent 58%),
+    #113b2e;
+  background-size: 7px 7px;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.42);
+  animation: deal-fly 0.74s cubic-bezier(0.2, 0.75, 0.28, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes deal-fly {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) translate(0, 0) scale(0.45) rotate(0);
+  }
+
+  14% {
+    opacity: 1;
+  }
+
+  76% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate(var(--dx), var(--dy)) scale(1) rotate(var(--rot));
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) translate(var(--dx), var(--dy)) scale(0.88) rotate(var(--rot));
+  }
+}
+
+/* ---------- 牌权提示 ---------- */
+
+.seat.is-turn::after {
+  position: absolute;
+  inset: -4px;
+  border: 1px solid rgba(229, 191, 123, 0.62);
+  border-radius: 19px;
+  content: "";
+  pointer-events: none;
+  animation: seat-turn-pulse 1.5s ease-out infinite;
+}
+
+@keyframes seat-turn-pulse {
+  0% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+
+  70% {
+    opacity: 0;
+    transform: scale(1.055);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.055);
+  }
+}
+
+.turn-banner.is-mine .turn-name {
+  animation: gold-text-pulse 1.45s ease-in-out infinite;
+}
+
+@keyframes gold-text-pulse {
+  0%,
+  100% {
+    text-shadow: 0 0 0 rgba(247, 223, 173, 0);
+  }
+
+  50% {
+    text-shadow: 0 0 14px rgba(247, 223, 173, 0.7);
+  }
+}
+
+/* ---------- 字体略增大 ---------- */
+
+.turn-banner {
+  font-size: 12px;
+}
+
+.seat-name {
+  font-size: 14px;
+}
+
+.seat-score,
+.seat-meta,
+.seat-cards {
+  font-size: 11px;
+}
+
+.seat-action {
+  font-size: 11px;
+}
+
+.phase-desc {
+  font-size: 12px;
+}
+
+.phase-info-row {
+  font-size: 12px;
+}
+
+.panel-kicker {
+  font-size: 10px;
+}
+
+.log-entry {
+  font-size: 12px;
+}
+
+.log-time {
+  font-size: 10px;
+}
+
+.combo-preview {
+  font-size: 12px;
+}
+
+.table-hint {
+  font-size: 12px;
+}
+
+.result-subtitle,
+.result-hint {
+  font-size: 12px;
+}
+
+@media (min-width: 961px) {
+  .side-panel {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(229, 191, 123, 0.28) transparent;
+  }
+}
+
+@media (max-width: 960px) {
+  .chat-panel {
+    min-height: 210px;
+    max-height: 320px;
+  }
+
+  .chat-form input {
+    font-size: 16px;
+  }
+
+  .theme-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .seat-last-play {
+    gap: 2px;
+    padding: 3px 4px;
+  }
+
+  .pcard.is-mini {
+    width: 25px;
+    height: 35px;
+  }
+
+  .pcard.is-mini .corner {
+    font-size: 7px;
+  }
+
+  .pcard.is-mini .center-suit {
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 640px) {
+  .cha-actions {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 7px;
+    padding: 7px 9px;
+  }
+
+  .cha-actions .action-buttons {
+    justify-content: flex-end;
+  }
+
+  .seat.is-turn::after {
+    inset: -2px;
+  }
+
+  .chat-panel {
+    min-height: 230px;
+    max-height: 340px;
+  }
+
+  .deal-card {
+    width: 27px;
+    height: 38px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

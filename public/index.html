@@ -139,6 +139,9 @@
         </div>
         <div class="room-header-actions">
           <span id="connection-status" class="connection-status"><i></i><span>连接中</span></span>
+          <button class="icon-btn compact" type="button" data-action="themes" aria-label="更换桌布" title="更换桌布">
+            <span class="icon-glyph">❖</span>
+          </button>
           <button class="icon-btn compact" type="button" data-action="rules" aria-label="规则">
             <span class="icon-glyph">?</span>
           </button>
@@ -158,6 +161,7 @@
               <div class="felt-line felt-line-outer" aria-hidden="true"></div>
               <div class="felt-line felt-line-inner" aria-hidden="true"></div>
               <div class="table-watermark" aria-hidden="true">144</div>
+              <div id="deal-layer" class="deal-layer" aria-hidden="true"></div>
 
               <div class="seat-layer" id="seat-layer"></div>
 
@@ -209,6 +213,28 @@
               <span id="log-round" class="log-round"></span>
             </div>
             <div id="log-list" class="log-list"></div>
+          </section>
+
+          <section class="chat-panel" aria-label="桌边聊天">
+            <div class="panel-heading">
+              <h3>桌边聊天</h3>
+              <span class="panel-heading-note">CHAT</span>
+            </div>
+            <div id="chat-list" class="chat-list">
+              <p class="chat-empty">说句话，给这局加点人味。</p>
+            </div>
+            <div class="emoji-row" aria-label="快捷表情">
+              <button type="button" data-action="emoji" data-emoji="😀" aria-label="大笑">😀</button>
+              <button type="button" data-action="emoji" data-emoji="😂" aria-label="笑哭">😂</button>
+              <button type="button" data-action="emoji" data-emoji="😎" aria-label="酷">😎</button>
+              <button type="button" data-action="emoji" data-emoji="🤔" aria-label="思考">🤔</button>
+              <button type="button" data-action="emoji" data-emoji="😭" aria-label="哭">😭</button>
+              <button type="button" data-action="emoji" data-emoji="🔥" aria-label="厉害">🔥</button>
+            </div>
+            <form id="chat-form" class="chat-form" autocomplete="off">
+              <input id="chat-input" class="chat-input" type="text" maxlength="120" placeholder="说点什么…" aria-label="聊天内容" />
+              <button class="btn btn-secondary btn-sm" type="submit">发送</button>
+            </form>
           </section>
         </aside>
       </main>
