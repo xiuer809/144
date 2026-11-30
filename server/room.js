@@ -1,0 +1,1017 @@
+import crypto from 'node:crypto';
+import {
+  makeDeck,
+  splitTwoPlayerHalves,
+  shuffle,
+  sortCards,
+  classifyPlay,
+  canBeat,
+  generateLegalMoves,
+  findHeartThreeSeat,
+  evaluateHandStrength,
+  removeCards,
+  rankText,
+} from '../shared/rules.js';
+
+export const SEAT_COUNT = 4;
+export const MIN_PLAYERS = 2;
+export const TURN_MS = 40_000;
+export const DECLARE_MS = 16_000;
+export const HOST_TAKEOVER_MS = 30_000;
+const MAX_LOG = 36;
+
+const BOT_NAMES = ['阿七', '小满', '老K', '纸鸢', '青柠', '黑桃Q', '南风', '小六'];
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function randomId(bytes = 12) {
+  return crypto.randomBytes(bytes).toString('hex');
+}
+
+function randomCode() {
+  let out = '';
+  for (let i = 0; i < 4; i += 1) {
+    out += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
+function nowMs() {
+  return Date.now();
+}
+
+function sanitizeName(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 12);
+}
+
+function playerNameKey(name) {
+  return name.toLocaleLowerCase('zh-CN');
+}
+
+function cardForLog(card) {
+  if (!card) return '';
+  if (card.rank === 'SJ') return '小王';
+  if (card.rank === 'BJ') return '大王';
+  return `${card.suit === 'H' || card.suit === 'D' ? '红' : '黑'}${rankText(card.rank)}`;
+}
+
+function cloneCombo(combo) {
+  if (!combo) return null;
+  return {
+    type: combo.type,
+    special: combo.special || null,
+    baseType: combo.baseType || null,
+    rank: combo.rank || null,
+    power: combo.power || 0,
+    n: combo.n,
+    sequence: combo.sequence || [],
+    pairs: combo.pairs || 0,
+    label: combo.label,
+    cards: combo.cards.map((card) => ({ ...card })),
+  };
+}
+
+function serializePlay(play) {
+  if (!play) return null;
+  return {
+    seat: play.seat,
+    at: play.at,
+    combo: cloneCombo(play.combo),
+    cards: play.combo.cards.map((card) => ({ ...card })),
+  };
+}
+
+function makeLastAction(text, kind, extra = {}) {
+  return { text, kind, at: nowMs(), ...extra };
+}
+
+export class RoomManager {
+  constructor({ onChange = () => {} } = {}) {
+    this.rooms = new Map();
+    this.sessions = new Map();
+    this.onChange = onChange;
+  }
+
+  emit(room) {
+    room.version += 1;
+    room.updatedAt = nowMs();
+    try {
+      this.onChange(room);
+    } catch (error) {
+      console.error('broadcast error', error);
+    }
+  }
+
+  getRoom(roomId) {
+    return this.rooms.get(String(roomId || '').toUpperCase()) || null;
+  }
+
+  getSession(token) {
+    if (!token) return null;
+    const entry = this.sessions.get(token);
+    if (!entry) return null;
+    const room = this.rooms.get(entry.roomId);
+    if (!room) {
+      this.sessions.delete(token);
+      return null;
+    }
+    const player = room.playerById(entry.playerId);
+    if (!player) {
+      this.sessions.delete(token);
+      return null;
+    }
+    return { room, player, token };
+  }
+
+  uniqueCode() {
+    for (let i = 0; i < 100; i += 1) {
+      const code = randomCode();
+      if (!this.rooms.has(code)) return code;
+    }
+    throw new Error('无法生成房间号，请重试');
+  }
+
+  createRoom(rawName, oldToken = null) {
+    const name = sanitizeName(rawName);
+    if (!name) throw new Error('请先输入昵称');
+    this.abandonOldSeat(oldToken);
+    const code = this.uniqueCode();
+    const room = new Room(this, code);
+    this.rooms.set(code, room);
+    const player = room.addHuman(name);
+    room.hostId = player.id;
+    this.sessions.set(player.token, { roomId: code, playerId: player.id });
+    this.emit(room);
+    return { room, player };
+  }
+
+  joinRoom(roomId, rawName, oldToken = null) {
+    const room = this.getRoom(roomId);
+    if (!room) throw new Error('房间不存在，请检查房间号');
+    if (room.phase !== 'waiting') throw new Error('这局已经开始，暂时不能加入');
+    const name = sanitizeName(rawName);
+    if (!name) throw new Error('请先输入昵称');
+    if (room.seats.filter(Boolean).length >= SEAT_COUNT) throw new Error('房间已满');
+    if (room.seats.some((p) => p && playerNameKey(p.name) === playerNameKey(name))) {
+      throw new Error('这个昵称在房间里已经有人用了');
+    }
+    this.abandonOldSeat(oldToken);
+    const player = room.addHuman(name);
+    this.sessions.set(player.token, { roomId: room.id, playerId: player.id });
+    room.pushNotice(`${name} 加入了房间`);
+    this.emit(room);
+    return { room, player };
+  }
+
+  abandonOldSeat(token) {
+    if (!token) return;
+    const old = this.getSession(token);
+    if (!old) return;
+    if (old.room.phase === 'waiting') {
+      this.removeHumanFromWaiting(old.room, old.player, { notify: false });
+    }
+  }
+
+  removeHumanFromWaiting(room, player, { notify = true } = {}) {
+    const index = room.seats.findIndex((p) => p?.id === player.id);
+    if (index < 0) return;
+    room.seats[index] = null;
+    this.sessions.delete(player.token);
+    if (player.id === room.hostId) {
+      const nextHost = room.seats.find((p) => p && !p.isBot && p.connected) ||
+        room.seats.find((p) => p && !p.isBot);
+      room.hostId = nextHost?.id || null;
+    }
+    if (notify) room.pushNotice(`${player.name} 离开了房间`);
+    // 机器人不能单独留在房间里；没有真人时整间房回收。
+    if (!room.seats.some((p) => p && !p.isBot)) {
+      this.rooms.delete(room.id);
+      this.onChange(null);
+      return;
+    }
+    this.emit(room);
+  }
+
+  leave(token) {
+    const session = this.getSession(token);
+    if (!session) throw new Error('登录状态已失效，请重新进入');
+    const { room, player } = session;
+    if (room.phase === 'playing' || room.phase === 'declaring') {
+      throw new Error('牌局进行中不能退出房间；可以直接关闭页面，之后再回来');
+    }
+    // 一局结束后允许离房，并把房间恢复到等待状态，空位可以补人或补机器人。
+    if (room.phase === 'roundEnd') {
+      room.phase = 'waiting';
+      room.game = null;
+      room.hostOfflineSince = null;
+    }
+    this.removeHumanFromWaiting(room, player);
+  }
+
+  action(token, payload = {}) {
+    const session = this.getSession(token);
+    if (!session) throw new Error('登录状态已失效，请重新进入房间');
+    const { room, player } = session;
+    const action = String(payload.type || '');
+    let result;
+
+    switch (action) {
+      case 'setScore': {
+        if (room.phase !== 'waiting' || room.roundNo > 0) {
+          throw new Error('开局后不能再修改初始分数');
+        }
+        const score = Number(payload.score);
+        if (!Number.isInteger(score) || score < 0 || score > 1_000_000) {
+          throw new Error('初始分数需要是 0 到 1000000 的整数');
+        }
+        player.score = score;
+        result = { ok: true };
+        break;
+      }
+      case 'setMultiplier': {
+        if (player.id !== room.hostId) throw new Error('只有房主可以调整倍率');
+        if (room.phase !== 'waiting' && room.phase !== 'roundEnd') {
+          throw new Error('本局开始后不能修改倍率');
+        }
+        const value = Number(payload.multiplier);
+        if (!Number.isInteger(value) || value < 1 || value > 20) {
+          throw new Error('倍率需要是 1 到 20 的整数');
+        }
+        room.multiplier = value;
+        result = { ok: true };
+        break;
+      }
+      case 'addBot': {
+        if (player.id !== room.hostId) throw new Error('只有房主可以添加机器人');
+        if (room.phase !== 'waiting') throw new Error('牌局进行中不能添加机器人');
+        if (room.seats.every(Boolean)) throw new Error('房间已经满了');
+        room.addBot();
+        result = { ok: true };
+        break;
+      }
+      case 'removeBot': {
+        if (player.id !== room.hostId) throw new Error('只有房主可以移除机器人');
+        if (room.phase !== 'waiting') throw new Error('牌局进行中不能移除机器人');
+        const seat = Number(payload.seat);
+        const target = room.seats[seat];
+        if (!target?.isBot) throw new Error('这个位置不是机器人');
+        room.seats[seat] = null;
+        result = { ok: true };
+        break;
+      }
+      case 'start': {
+        if (player.id !== room.hostId) throw new Error('只有房主可以开始游戏');
+        if (room.phase !== 'waiting' && room.phase !== 'roundEnd') throw new Error('现在不能开始新一局');
+        const seated = room.seats.filter(Boolean).length;
+        if (seated < MIN_PLAYERS) throw new Error('至少需要 2 位玩家才能开始');
+        room.startRound();
+        result = { ok: true };
+        break;
+      }
+      case 'ready': {
+        room.readyUp(player);
+        result = { ok: true };
+        break;
+      }
+      case 'stick': {
+        room.declareStick(player);
+        result = { ok: true };
+        break;
+      }
+      case 'play': {
+        room.playCards(player, payload.cards);
+        result = { ok: true };
+        break;
+      }
+      case 'pass': {
+        room.passTurn(player);
+        result = { ok: true };
+        break;
+      }
+      default:
+        throw new Error('未知操作');
+    }
+
+    this.emit(room);
+    return { ...result, snapshot: this.snapshotFor(room, player) };
+  }
+
+  snapshotFor(room, player) {
+    return room.snapshotFor(player);
+  }
+
+  setConnected(token, connected) {
+    const session = this.getSession(token);
+    if (!session) return;
+    const { room, player } = session;
+    if (player.isBot) return;
+    if (player.connected === connected) {
+      // 同一玩家可能有多个标签页，连接状态由 server 管理后再写回。
+      if (!connected) return;
+    }
+    player.connected = connected;
+    if (connected) {
+      if (player.id === room.hostId) room.hostOfflineSince = null;
+    } else if (player.id === room.hostId) {
+      room.hostOfflineSince = nowMs();
+    }
+    if (!connected && room.phase === 'playing' && room.game?.turnSeat === player.seat) {
+      const accelerated = nowMs() + 8_000;
+      if (!room.game.turnEndsAt || accelerated < room.game.turnEndsAt) {
+        room.game.turnEndsAt = accelerated;
+      }
+    }
+    this.emit(room);
+  }
+
+  tick() {
+    const now = nowMs();
+    for (const room of [...this.rooms.values()]) {
+      try {
+        this.tickRoom(room, now);
+      } catch (error) {
+        console.error('room tick error', room.id, error);
+      }
+      if (now - room.updatedAt > 8 * 60 * 60 * 1000) {
+        this.rooms.delete(room.id);
+        for (const [token, entry] of this.sessions) {
+          if (entry.roomId === room.id) this.sessions.delete(token);
+        }
+      }
+    }
+  }
+
+  tickRoom(room, now) {
+    if (room.phase === 'declaring') {
+      room.tickDeclare(now);
+      return;
+    }
+    if (room.phase === 'playing') {
+      room.tickPlaying(now);
+      return;
+    }
+    if (room.hostOfflineSince && now - room.hostOfflineSince >= HOST_TAKEOVER_MS) {
+      const host = room.playerById(room.hostId);
+      if (host && !host.connected) {
+        const nextHost = room.seats.find((p) => p && !p.isBot && p.connected);
+        if (nextHost) {
+          room.hostId = nextHost.id;
+          room.hostOfflineSince = null;
+          room.pushNotice(`房主已自动移交给 ${nextHost.name}`);
+          this.emit(room);
+        }
+      }
+    }
+  }
+}
+
+export class Room {
+  constructor(manager, id) {
+    this.manager = manager;
+    this.id = id;
+    this.createdAt = nowMs();
+    this.updatedAt = this.createdAt;
+    this.version = 1;
+    this.phase = 'waiting';
+    this.hostId = null;
+    this.hostOfflineSince = null;
+    this.multiplier = 1;
+    this.roundNo = 0;
+    this.seats = [null, null, null, null];
+    this.game = null;
+    this.twoPlayerHalves = null;
+    this.twoPlayerHalfIndex = 0;
+    this.notices = [];
+  }
+
+  playerById(id) {
+    return this.seats.find((p) => p?.id === id) || null;
+  }
+
+  addHuman(name) {
+    const seat = this.seats.findIndex((p) => !p);
+    if (seat < 0) throw new Error('房间已满');
+    const player = {
+      id: randomId(10),
+      token: randomId(24),
+      name,
+      seat,
+      score: 100,
+      isBot: false,
+      connected: true,
+      joinedAt: nowMs(),
+    };
+    this.seats[seat] = player;
+    return player;
+  }
+
+  addBot() {
+    const seat = this.seats.findIndex((p) => !p);
+    if (seat < 0) throw new Error('房间已满');
+    const used = new Set(this.seats.filter(Boolean).map((p) => p.name));
+    const name = BOT_NAMES.find((candidate) => !used.has(candidate)) || `机器人${seat + 1}`;
+    const player = {
+      id: `bot-${randomId(6)}`,
+      token: null,
+      name,
+      seat,
+      score: 100,
+      isBot: true,
+      connected: true,
+      joinedAt: nowMs(),
+    };
+    this.seats[seat] = player;
+    this.pushNotice(`${name} 加入了牌桌`);
+    return player;
+  }
+
+  pushNotice(text) {
+    this.notices.push({ text, at: nowMs() });
+    this.notices = this.notices.slice(-10);
+  }
+
+  host() {
+    return this.playerById(this.hostId);
+  }
+
+  activePlayers() {
+    return this.seats.filter(Boolean);
+  }
+
+  nextSeat(seat) {
+    for (let step = 1; step <= SEAT_COUNT; step += 1) {
+      const next = (seat + step) % SEAT_COUNT;
+      if (this.seats[next]) return next;
+    }
+    return seat;
+  }
+
+  startRound() {
+    const players = this.activePlayers();
+    const playerCount = players.length;
+    if (playerCount < MIN_PLAYERS || playerCount > SEAT_COUNT) {
+      throw new Error('需要 2 到 4 位玩家才能开始');
+    }
+    const now = nowMs();
+    this.roundNo += 1;
+    const seatOrder = players.map((player) => player.seat);
+    let deckMode = 'full';
+    let halfNo = null;
+    let deck;
+    if (playerCount === 2) {
+      deckMode = 'half';
+      if (!this.twoPlayerHalves) {
+        this.twoPlayerHalves = splitTwoPlayerHalves();
+        this.twoPlayerHalfIndex = 0;
+      }
+      halfNo = this.twoPlayerHalfIndex + 1;
+      deck = shuffle(this.twoPlayerHalves[this.twoPlayerHalfIndex]);
+      this.twoPlayerHalfIndex = (this.twoPlayerHalfIndex + 1) % 2;
+    } else {
+      this.twoPlayerHalves = null;
+      this.twoPlayerHalfIndex = 0;
+      deck = shuffle(makeDeck());
+    }
+    const hands = [[], [], [], []];
+    const dealStart = crypto.randomInt(seatOrder.length);
+    deck.forEach((card, index) => {
+      const seat = seatOrder[(dealStart + index) % seatOrder.length];
+      hands[seat].push(card);
+    });
+    hands.forEach((cards, index) => {
+      hands[index] = sortCards(cards);
+    });
+    const heartSeat = findHeartThreeSeat(hands);
+    // 2 人局随机半副牌不一定包含红桃 3，先手改为随机；3–4 人仍由红桃 3 先出。
+    const openingSeat = playerCount === 2
+      ? seatOrder[crypto.randomInt(seatOrder.length)]
+      : heartSeat;
+    const game = {
+      round: this.roundNo,
+      hands,
+      playerCount,
+      deckMode,
+      halfNo,
+      baseMultiplier: this.multiplier,
+      stickerSeat: null,
+      heartSeat,
+      openingSeat,
+      firstSeat: null,
+      turnSeat: null,
+      turnEndsAt: null,
+      turnStartedAt: null,
+      botActAt: null,
+      turnCounter: 0,
+      declareEndsAt: now + DECLARE_MS,
+      declareReady: new Set(),
+      botDeclarePlans: new Map(),
+      currentPlay: null,
+      lastPlay: null,
+      passedSeats: [],
+      lastActions: {},
+      logs: [],
+      announcement: null,
+      results: null,
+      finishedAt: null,
+      winnerSeat: null,
+    };
+
+    for (const player of this.seats.filter(Boolean)) {
+      if (!player.isBot) {
+        game.botDeclarePlans.delete(player.seat);
+        continue;
+      }
+      const strength = evaluateHandStrength(hands[player.seat]);
+      const chance = strength >= 18 ? 0.26 : strength >= 14 ? 0.13 : 0.03;
+      game.botDeclarePlans.set(player.seat, {
+        at: now + 900 + Math.floor(Math.random() * 1_900),
+        wantsStick: Math.random() < chance,
+      });
+    }
+
+    this.game = game;
+    this.phase = 'declaring';
+    this.hostOfflineSince = null;
+    this.addGameLog(
+      `第 ${this.roundNo} 局开始，${playerCount} 人${deckMode === 'half' ? '半副牌（26 张）' : '整副牌'}。底倍 ${game.baseMultiplier}×，先看手牌再决定是否立棍。`,
+      'system',
+    );
+  }
+
+  emitNow() {
+    this.manager.emit(this);
+  }
+
+  addGameLog(text, kind = 'system', seat = null) {
+    if (!this.game) return;
+    this.game.logs.push({
+      id: randomId(5),
+      text,
+      kind,
+      seat,
+      at: nowMs(),
+    });
+    this.game.logs = this.game.logs.slice(-MAX_LOG);
+  }
+
+  readyUp(player) {
+    if (this.phase !== 'declaring' || !this.game) throw new Error('现在不是立棍阶段');
+    if (this.game.stickerSeat !== null) throw new Error('已经有人立棍了');
+    if (this.game.declareReady.has(player.seat)) return;
+    this.game.declareReady.add(player.seat);
+    this.game.lastActions[player.seat] = makeLastAction('不立棍', 'ready');
+    if (this.game.declareReady.size >= this.activePlayers().length) {
+      this.beginPlay();
+    }
+  }
+
+  declareStick(player) {
+    if (this.phase !== 'declaring' || !this.game) throw new Error('现在不是立棍阶段');
+    if (this.game.stickerSeat !== null) throw new Error('已经有人立棍了');
+    if (this.game.declareReady.has(player.seat)) throw new Error('你已经选择了不立棍');
+    this.game.stickerSeat = player.seat;
+    this.game.lastActions[player.seat] = makeLastAction('立棍！', 'stick');
+    const opponents = Math.max(1, this.activePlayers().length - 1);
+    this.game.announcement = {
+      kind: 'stick',
+      seat: player.seat,
+      name: player.name,
+      text: `${player.name} 立棍！一人对抗其余 ${opponents} 家，本局加倍结算`,
+      at: nowMs(),
+      expiresAt: nowMs() + 6_000,
+    };
+    this.addGameLog(`${player.name} 立棍！一人对抗其余 ${opponents} 家，本局进入立棍结算。`, 'stick', player.seat);
+    this.beginPlay();
+  }
+
+  beginPlay() {
+    if (!this.game) return;
+    const game = this.game;
+    const firstSeat = game.stickerSeat ?? game.openingSeat;
+    game.firstSeat = firstSeat;
+    game.declareEndsAt = null;
+    this.phase = 'playing';
+    game.currentPlay = null;
+    game.passedSeats = [];
+    this.addGameLog(
+      game.stickerSeat !== null
+        ? `${this.seats[firstSeat].name} 立棍成功，由他先出牌。`
+        : game.playerCount === 2
+          ? `两人局随机先手，${this.seats[firstSeat].name} 先出牌。`
+          : `无人立棍，红桃 3 的持有者 ${this.seats[firstSeat].name} 先出牌。`,
+      'first',
+      firstSeat,
+    );
+    this.setTurn(firstSeat);
+  }
+
+  setTurn(seat) {
+    const game = this.game;
+    game.turnSeat = seat;
+    game.turnStartedAt = nowMs();
+    game.turnCounter += 1;
+    const player = this.seats[seat];
+    game.turnEndsAt = nowMs() + TURN_MS;
+    game.botActAt = player?.isBot ? nowMs() + 700 + Math.floor(Math.random() * 900) : null;
+    if (player && !player.connected && !player.isBot) {
+      game.turnEndsAt = nowMs() + 10_000;
+    }
+  }
+
+  tickDeclare(now) {
+    const game = this.game;
+    if (!game || this.phase !== 'declaring') return;
+    let changed = false;
+    for (const [seat, plan] of game.botDeclarePlans) {
+      if (now < plan.at || game.declareReady.has(seat) || game.stickerSeat !== null) continue;
+      if (plan.wantsStick) {
+        const bot = this.seats[seat];
+        if (bot && this.phase === 'declaring') {
+          this.game.stickerSeat = bot.seat;
+          this.game.lastActions[bot.seat] = makeLastAction('立棍！', 'stick');
+          const opponents = Math.max(1, this.activePlayers().length - 1);
+          this.game.announcement = {
+            kind: 'stick',
+            seat: bot.seat,
+            name: bot.name,
+            text: `${bot.name} 立棍！一人对抗其余 ${opponents} 家，本局加倍结算`,
+            at: nowMs(),
+            expiresAt: nowMs() + 6_000,
+          };
+          this.addGameLog(`${bot.name} 立棍！一人对抗其余 ${opponents} 家，本局进入立棍结算。`, 'stick', bot.seat);
+          this.beginPlay();
+          this.emitNow();
+          return;
+        }
+      }
+      game.declareReady.add(seat);
+      game.lastActions[seat] = makeLastAction('不立棍', 'ready');
+      changed = true;
+    }
+    if (this.phase !== 'declaring') return;
+    if (game.declareReady.size >= this.activePlayers().length) {
+      this.beginPlay();
+      this.emitNow();
+      return;
+    }
+    if (game.declareEndsAt && now >= game.declareEndsAt) {
+      this.addGameLog('立棍时间结束，无人立棍。', 'system');
+      this.beginPlay();
+      this.emitNow();
+      return;
+    }
+    if (changed) this.emitNow();
+  }
+
+  tickPlaying(now) {
+    const game = this.game;
+    if (!game || this.phase !== 'playing') return;
+    const turnPlayer = this.seats[game.turnSeat];
+    if (!turnPlayer) return;
+    if (turnPlayer.isBot) {
+      if (game.botActAt && now >= game.botActAt) {
+        this.botTakeTurn(turnPlayer);
+      }
+      return;
+    }
+    if (game.turnEndsAt && now >= game.turnEndsAt) {
+      this.timeoutTurn(turnPlayer);
+    }
+  }
+
+  botTakeTurn(player) {
+    if (this.phase !== 'playing' || this.game.turnSeat !== player.seat) return;
+    const action = chooseBotAction(this, player);
+    if (action.type === 'play' && action.cards?.length) {
+      try {
+        this.playCards(player, action.cards, { bot: true });
+        this.emitNow();
+        return;
+      } catch (error) {
+        this.addGameLog(`机器人 ${player.name} 出牌失败：${error.message}`, 'error');
+      }
+    }
+    try {
+      if (this.game.currentPlay) {
+        this.passTurn(player, { bot: true });
+      } else {
+        const card = sortCards(this.game.hands[player.seat])[0];
+        this.playCards(player, [card.id], { bot: true });
+      }
+      this.emitNow();
+    } catch (error) {
+      console.error('bot fallback failed', error);
+      this.emitNow();
+    }
+  }
+
+  timeoutTurn(player) {
+    if (this.phase !== 'playing' || this.game.turnSeat !== player.seat) return;
+    if (this.game.currentPlay) {
+      this.addGameLog(`${player.name} 超时，自动不要。`, 'timeout', player.seat);
+      try {
+        this.passTurn(player, { timeout: true });
+      } catch (error) {
+        console.error('timeout pass failed', error);
+      }
+    } else {
+      this.addGameLog(`${player.name} 超时，自动打出最小的一张牌。`, 'timeout', player.seat);
+      try {
+        const card = sortCards(this.game.hands[player.seat])[0];
+        this.playCards(player, [card.id], { timeout: true });
+      } catch (error) {
+        console.error('timeout play failed', error);
+      }
+    }
+    this.emitNow();
+  }
+
+  playCards(player, cardIds, { bot = false, timeout = false } = {}) {
+    if (this.phase !== 'playing' || !this.game) throw new Error('现在不能出牌');
+    const game = this.game;
+    if (game.turnSeat !== player.seat) throw new Error('还没轮到你出牌');
+    if (!Array.isArray(cardIds) || cardIds.length === 0) throw new Error('请选择要出的牌');
+    const uniqueIds = new Set(cardIds);
+    if (uniqueIds.size !== cardIds.length) throw new Error('牌不能重复选择');
+    const hand = game.hands[player.seat];
+    const selected = hand.filter((card) => uniqueIds.has(card.id));
+    if (selected.length !== cardIds.length) throw new Error('你手里没有这些牌');
+
+    const current = game.currentPlay?.combo || null;
+    const combo = classifyPlay(selected, current);
+    if (!combo) throw new Error('这组牌不是合法牌型');
+    if (current && !canBeat(combo, current)) {
+      if (combo.type === 'oneFourFour') {
+        throw new Error('144 管不了叉牌或点牌');
+      }
+      throw new Error('这手牌管不上当前的牌');
+    }
+
+    game.hands[player.seat] = removeCards(hand, selected);
+    const play = { seat: player.seat, combo, at: nowMs() };
+    game.lastPlay = play;
+    game.currentPlay = play;
+    game.passedSeats = [];
+    game.announcement = null;
+    game.lastActions[player.seat] = makeLastAction(combo.label, 'play');
+    this.addGameLog(`${player.name} 打出 ${combo.label}`, 'play', player.seat);
+
+    if (game.hands[player.seat].length === 0) {
+      this.finishRound(player.seat);
+      return;
+    }
+
+    // 144 和点牌通杀：无人能管，打牌者直接重新领出。
+    if (combo.type === 'oneFourFour' || combo.special === 'dian') {
+      if (combo.type === 'oneFourFour') {
+        this.addGameLog('144 通杀，包括王炸在内都管不了，牌权归出牌者。', 'special', player.seat);
+      } else {
+        this.addGameLog('点牌通杀，牌权回到点牌者手中。', 'special', player.seat);
+      }
+      game.currentPlay = null;
+      game.passedSeats = [];
+      this.setTurn(player.seat);
+      return;
+    }
+
+    this.setTurn(this.nextSeat(player.seat));
+  }
+
+  passTurn(player, { bot = false, timeout = false } = {}) {
+    if (this.phase !== 'playing' || !this.game) throw new Error('现在不能过牌');
+    const game = this.game;
+    if (game.turnSeat !== player.seat) throw new Error('还没轮到你');
+    if (!game.currentPlay) throw new Error('你是先手，必须出牌');
+    if (game.passedSeats.includes(player.seat)) return;
+    game.passedSeats.push(player.seat);
+    game.lastActions[player.seat] = makeLastAction('不要', 'pass');
+    if (!timeout) this.addGameLog(`${player.name} 不要`, 'pass', player.seat);
+
+    if (game.passedSeats.length >= this.activePlayers().length - 1) {
+      const leaderSeat = game.currentPlay.seat;
+      const oldLabel = game.currentPlay.combo.label;
+      game.currentPlay = null;
+      game.passedSeats = [];
+      this.addGameLog(`${oldLabel} 无人再管，${this.seats[leaderSeat].name} 重新领出。`, 'trick', leaderSeat);
+      this.setTurn(leaderSeat);
+      return;
+    }
+
+    this.setTurn(this.nextSeat(player.seat));
+  }
+
+  finishRound(winnerSeat) {
+    const game = this.game;
+    if (!game || this.phase === 'roundEnd') return;
+    this.phase = 'roundEnd';
+    game.turnSeat = null;
+    game.turnEndsAt = null;
+    game.botActAt = null;
+    game.winnerSeat = winnerSeat;
+    game.finishedAt = nowMs();
+    game.announcement = null;
+    const winner = this.seats[winnerSeat];
+    const stickerSeat = game.stickerSeat;
+    const stickerWon = stickerSeat !== null && stickerSeat === winnerSeat;
+    const base = game.baseMultiplier;
+    const rows = [];
+    let pot = 0;
+
+    for (const player of this.activePlayers()) {
+      const remaining = game.hands[player.seat].length;
+      if (player.seat === winnerSeat) {
+        rows.push({
+          seat: player.seat,
+          name: player.name,
+          isBot: player.isBot,
+          remaining,
+          rate: 0,
+          delta: 0,
+          scoreBefore: player.score,
+        });
+        continue;
+      }
+      let rate = 1;
+      if (stickerSeat !== null) {
+        if (stickerWon) rate = 2;
+        else if (player.seat === stickerSeat) rate = 2;
+      }
+      const loss = remaining * base * rate;
+      player.score -= loss;
+      pot += loss;
+      rows.push({
+        seat: player.seat,
+        name: player.name,
+        isBot: player.isBot,
+        remaining,
+        rate,
+        delta: -loss,
+        scoreBefore: player.score + loss,
+      });
+    }
+    winner.score += pot;
+    const winnerRow = rows.find((row) => row.seat === winnerSeat);
+    winnerRow.delta = pot;
+    winnerRow.scoreBefore = winner.score - pot;
+    for (const row of rows) row.scoreAfter = this.seats[row.seat].score;
+
+    game.results = {
+      winnerSeat,
+      winnerName: winner.name,
+      stickerSeat,
+      stickerWon,
+      baseMultiplier: base,
+      pot,
+      rows,
+      finishedAt: game.finishedAt,
+    };
+    game.lastActions[winnerSeat] = makeLastAction('出完啦！', 'win');
+    this.addGameLog(
+      `${winner.name} 率先出完牌，本局结束，赢得 ${pot} 分。`,
+      'win',
+      winnerSeat,
+    );
+    if (stickerSeat !== null) {
+      const loserCount = Math.max(1, this.activePlayers().length - 1);
+      this.addGameLog(
+        stickerWon
+          ? `立棍大胜！其余 ${loserCount} 家按双倍向 ${winner.name} 付分。`
+          : `立棍失败！立棍者 ${this.seats[stickerSeat].name} 的失分翻倍。`,
+        'stake',
+        stickerSeat,
+      );
+    }
+  }
+
+  snapshotFor(viewer) {
+    const game = this.game;
+    const now = nowMs();
+    const me = viewer || this.seats.find((p) => p && !p.isBot) || null;
+    const playerView = (p) => {
+      if (!p) return null;
+      return {
+        id: p.id,
+        name: p.name,
+        seat: p.seat,
+        score: p.score,
+        isBot: p.isBot,
+        connected: p.isBot ? true : p.connected,
+        isHost: p.id === this.hostId,
+        ready: Boolean(game?.declareReady?.has(p.seat)),
+        sticker: game?.stickerSeat === p.seat,
+        cardCount: game ? game.hands[p.seat].length : 0,
+        lastAction: game?.lastActions?.[p.seat] || null,
+        isWinner: game?.results?.winnerSeat === p.seat,
+      };
+    };
+
+    let results = null;
+    if (game?.results) {
+      results = {
+        ...game.results,
+        rows: game.results.rows.map((row) => ({ ...row })),
+      };
+    }
+
+    return {
+      roomId: this.id,
+      phase: this.phase,
+      version: this.version,
+      serverNow: now,
+      hostId: this.hostId,
+      myId: me?.id || null,
+      mySeat: me?.seat ?? null,
+      roundNo: this.roundNo,
+      scoreEditable: this.phase === 'waiting' && this.roundNo === 0,
+      config: {
+        baseMultiplier: this.multiplier,
+        roundMultiplier: game?.baseMultiplier ?? this.multiplier,
+      },
+      notices: this.notices.slice(-10),
+      hand: me && game ? sortCards(game.hands[me.seat]) : [],
+      players: this.seats.map(playerView),
+      game: game
+        ? {
+            round: game.round,
+            playerCount: game.playerCount,
+            deckMode: game.deckMode,
+            halfNo: game.halfNo,
+            baseMultiplier: game.baseMultiplier,
+            stickerSeat: game.stickerSeat,
+            heartSeat: game.heartSeat,
+            openingSeat: game.openingSeat,
+            firstSeat: game.firstSeat,
+            turnSeat: game.turnSeat,
+            currentPlay: serializePlay(game.currentPlay),
+            lastPlay: serializePlay(game.lastPlay),
+            passedSeats: [...game.passedSeats],
+            turnEndsAt: game.turnEndsAt,
+            turnStartedAt: game.turnStartedAt,
+            declareEndsAt: game.declareEndsAt,
+            declareReadySeats: game.declareReady ? [...game.declareReady] : [],
+            logs: game.logs.map((entry) => ({ ...entry })),
+            lastActions: Object.fromEntries(
+              Object.entries(game.lastActions || {}).map(([seat, action]) => [seat, { ...action }]),
+            ),
+            announcement: game.announcement && game.announcement.expiresAt > now
+              ? { ...game.announcement }
+              : null,
+            results,
+            finishedAt: game.finishedAt,
+            winnerSeat: game.winnerSeat,
+          }
+        : null,
+    };
+  }
+}
+
+function chooseBotAction(room, player) {
+  const game = room.game;
+  if (!game) return { type: 'pass' };
+  const hand = game.hands[player.seat];
+  const currentPlay = game.currentPlay;
+  const current = currentPlay?.combo || null;
+  const moves = generateLegalMoves(hand, current);
+  if (moves.length === 0) return { type: 'pass' };
+
+  if (!current) {
+    const safe = moves.filter(
+      (move) => !['oneFourFour', 'rocket', 'bomb3', 'bomb4'].includes(move.type),
+    );
+    const choice = (safe.length ? safe : moves)[0];
+    return { type: 'play', cards: choice.cards.map((card) => card.id) };
+  }
+
+  const dian = moves.find((move) => move.special === 'dian');
+  if (dian) return { type: 'play', cards: dian.cards.map((card) => card.id) };
+
+  const owner = room.seats[currentPlay.seat];
+  const ownerCount = owner ? game.hands[owner.seat].length : 99;
+  const cha = moves.find((move) => move.special === 'cha');
+  const regular = moves.filter(
+    (move) =>
+      !['bomb3', 'bomb4', 'rocket', 'oneFourFour', 'cha', 'dian'].includes(move.type) &&
+      !move.special,
+  );
+
+  if (regular.length > 0) {
+    if (cha && (ownerCount <= 4 || Math.random() < 0.25)) {
+      return { type: 'play', cards: cha.cards.map((card) => card.id) };
+    }
+    const choice = regular[0];
+    return { type: 'play', cards: choice.cards.map((card) => card.id) };
+  }
+
+  if (cha) {
+    return { type: 'play', cards: cha.cards.map((card) => card.id) };
+  }
+
+  const bombs = moves.filter((move) =>
+    ['bomb3', 'bomb4', 'rocket', 'oneFourFour'].includes(move.type),
+  );
+  if (bombs.length === 0) return { type: 'pass' };
+  const aggressive = ownerCount <= 5 || hand.length <= 6 || Math.random() < 0.2;
+  if (!aggressive) return { type: 'pass' };
+  return { type: 'play', cards: bombs[0].cards.map((card) => card.id) };
+}
+

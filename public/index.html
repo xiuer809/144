@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b2f25" />
+    <meta
+      name="description"
+      content="144 是一款 2–4 人实时联机扑克游戏。2 人随机半副牌、下一局换另一半，3–4 人整副牌；叉牌、点牌、144、立棍，赢家通吃。"
+    />
+    <title>144 · 公网联机扑克</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="ambient" aria-hidden="true">
+      <span class="ambient-glow glow-a"></span>
+      <span class="ambient-glow glow-b"></span>
+      <span class="ambient-grid"></span>
+    </div>
+
+    <section id="home-screen" class="screen home-screen" aria-label="144 首页">
+      <header class="home-header">
+        <a class="wordmark" href="/" aria-label="144 首页">
+          <span class="wordmark-mark">14<span>4</span></span>
+          <span class="wordmark-sub">ONLINE PLAY</span>
+        </a>
+        <div class="header-actions">
+          <button class="icon-btn" type="button" data-action="sound" aria-label="切换音效">
+            <span class="sound-icon" data-sound-icon>♪</span>
+            <span class="icon-label">音效</span>
+          </button>
+          <button class="icon-btn" type="button" data-action="rules" aria-label="查看规则">
+            <span class="icon-glyph">?</span>
+            <span class="icon-label">规则</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="home-main">
+        <div class="hero">
+          <p class="eyebrow"><span></span> 2–4 人 · 公网联机 · 一张桌 <span></span></p>
+          <div class="hero-cards" aria-hidden="true">
+            <div class="mini-card mini-card-a">
+              <span class="mini-corner">A<i>♠</i></span>
+              <span class="mini-suit">♠</span>
+            </div>
+            <div class="mini-card mini-card-4a">
+              <span class="mini-corner">4<i>♥</i></span>
+              <span class="mini-suit red">♥</span>
+            </div>
+            <div class="mini-card mini-card-4b">
+              <span class="mini-corner">4<i>♦</i></span>
+              <span class="mini-suit red">♦</span>
+            </div>
+          </div>
+          <h1 class="hero-title">144</h1>
+          <p class="hero-tagline">先出完的人，通吃全场。</p>
+          <div class="rule-chips" aria-label="特色玩法">
+            <span>叉牌</span><span>点牌</span><span>144 通杀</span><span>立棍一打多</span>
+          </div>
+        </div>
+
+        <div class="entry-card">
+          <div class="entry-glow" aria-hidden="true"></div>
+          <div class="entry-head">
+            <p class="entry-kicker">READY TO PLAY</p>
+            <h2>上桌</h2>
+            <p>把邀请链接发给朋友，不同地方也能开一桌。</p>
+          </div>
+
+          <form id="create-form" class="entry-form" autocomplete="off">
+            <label class="field">
+              <span class="field-label">你的昵称</span>
+              <input
+                id="nickname-input"
+                class="text-input"
+                name="nickname"
+                type="text"
+                maxlength="12"
+                placeholder="例如：南风"
+                required
+              />
+            </label>
+            <button class="btn btn-primary btn-create" type="submit">
+              <span>创建房间</span>
+              <span class="btn-arrow">→</span>
+            </button>
+          </form>
+
+          <div class="entry-divider"><span>或者加入朋友的房间</span></div>
+
+          <form id="join-form" class="join-form" autocomplete="off">
+            <label class="field field-code">
+              <span class="field-label">4 位房间码</span>
+              <input
+                id="room-code-input"
+                class="text-input code-input"
+                name="roomCode"
+                type="text"
+                maxlength="4"
+                inputmode="text"
+                placeholder="ABCD"
+                autocapitalize="characters"
+                spellcheck="false"
+                required
+              />
+            </label>
+            <button class="btn btn-secondary" type="submit">加入</button>
+          </form>
+
+          <div class="entry-foot">
+            <button class="link-btn" type="button" data-action="rules">第一次玩？看看规则</button>
+            <span class="entry-secure"><i></i> 公网临时链接 · 无需注册</span>
+          </div>
+        </div>
+      </main>
+
+      <footer class="home-footer">
+        <span>144 · 初版 0.2</span>
+        <span class="footer-dot"></span>
+        <span>一局大约 5–10 分钟</span>
+      </footer>
+    </section>
+
+    <section id="room-screen" class="screen room-screen hidden" aria-label="牌桌">
+      <header class="room-header">
+        <div class="room-brand">
+          <span class="room-brand-mark">144</span>
+          <span class="room-brand-sub">牌桌</span>
+        </div>
+        <div class="room-code-wrap">
+          <span class="room-code-label">房间</span>
+          <strong id="room-code" class="room-code-value">----</strong>
+          <button class="copy-btn" type="button" data-action="copy-invite" aria-label="复制邀请链接">
+            <span class="copy-icon">⧉</span>
+            <span>邀请</span>
+          </button>
+        </div>
+        <div class="room-header-actions">
+          <span id="connection-status" class="connection-status"><i></i><span>连接中</span></span>
+          <button class="icon-btn compact" type="button" data-action="rules" aria-label="规则">
+            <span class="icon-glyph">?</span>
+          </button>
+          <button class="icon-btn compact" type="button" data-action="sound" aria-label="音效">
+            <span class="sound-icon" data-sound-icon>♪</span>
+          </button>
+          <button class="icon-btn compact" type="button" data-action="leave" aria-label="离开房间">
+            <span class="leave-icon">↩</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="room-main">
+        <div class="board-column">
+          <div class="table-shell">
+            <div class="table-felt" id="table-felt">
+              <div class="felt-line felt-line-outer" aria-hidden="true"></div>
+              <div class="felt-line felt-line-inner" aria-hidden="true"></div>
+              <div class="table-watermark" aria-hidden="true">144</div>
+
+              <div class="seat-layer" id="seat-layer"></div>
+
+              <div class="table-center">
+                <div id="turn-banner" class="turn-banner"></div>
+                <div id="trick-area" class="trick-area">
+                  <div class="trick-placeholder">
+                    <span class="trick-emblem">♠</span>
+                    <p>等待开局</p>
+                  </div>
+                </div>
+                <div id="trick-caption" class="trick-caption"></div>
+              </div>
+
+              <div id="table-hint" class="table-hint"></div>
+            </div>
+          </div>
+
+          <div class="hand-dock" id="hand-dock">
+            <div class="my-strip">
+              <div class="my-identity">
+                <span id="my-avatar" class="avatar avatar-me">我</span>
+                <div>
+                  <strong id="my-name">我</strong>
+                  <span id="my-score" class="my-score">100 分</span>
+                </div>
+              </div>
+              <div id="my-status" class="my-status"></div>
+              <div id="turn-clock" class="turn-clock" aria-live="polite"></div>
+            </div>
+
+            <div id="hand-wrap" class="hand-wrap">
+              <div id="hand" class="hand" aria-label="我的手牌"></div>
+              <div id="hand-empty" class="hand-empty hidden">
+                <span>♣</span>
+                <p>开局后，手牌会出现在这里</p>
+              </div>
+            </div>
+
+            <div id="action-bar" class="action-bar"></div>
+          </div>
+        </div>
+
+        <aside class="side-panel" id="side-panel">
+          <div id="phase-panel" class="phase-panel"></div>
+          <section class="log-panel" aria-label="牌桌动态">
+            <div class="panel-heading">
+              <h3>牌桌动态</h3>
+              <span id="log-round" class="log-round"></span>
+            </div>
+            <div id="log-list" class="log-list"></div>
+          </section>
+        </aside>
+      </main>
+    </section>
+
+    <div id="modal-root" class="modal-root hidden" aria-live="polite"></div>
+    <div id="result-root" class="result-root hidden" aria-live="polite"></div>
+    <div id="announce-root" class="announce-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+    <div id="confetti-root" class="confetti-root" aria-hidden="true"></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
