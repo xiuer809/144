@@ -1,0 +1,16 @@
+{
+  "name": "game-144",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "144 - 2–4 人实时在线扑克游戏",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "online": "node scripts/online.mjs",
+    "test": "node --test tests/*.test.js"
+  }
+}
