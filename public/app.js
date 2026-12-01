@@ -742,7 +742,9 @@ function renderTrick(snap) {
       hintText = `等待 ${playerName(game?.turnSeat)} 出牌 · 其余 ${Math.max(1, activeCount - 1)} 家连续不要则重新领出`;
     }
   } else if (phase === 'roundEnd') {
-    hintText = `${winnerName} 率先出完手牌，底池 ${fmtScore(game?.results?.pot ?? 0)} 分`;
+    hintText = game?.results?.mode === 'stickerLoss'
+      ? `${winnerName} 率先出完手牌；立棍失手，其余每家收 ${fmtScore(game.results.perPlayer || 0)} 分`
+      : `${winnerName} 率先出完手牌，底池 ${fmtScore(game?.results?.pot ?? 0)} 分`;
   }
   hint.textContent = hintText;
 }
@@ -814,7 +816,7 @@ function renderActionBar(snap) {
             <div class="cha-callout">
               <span class="cha-kicker">叉牌机会 · ${secs}s</span>
               <strong>用一对 ${esc(rankText(cha.rank || ''))} 抢走牌权</strong>
-              <small>对方这张单牌会被收回，你接着领出。</small>
+              <small>这张单牌已经打出、不会回到对方手里；你接着领出。</small>
             </div>
             <div class="action-buttons">
               <button class="btn btn-ghost btn-sm" type="button" data-action="chaPass" ${dis}>不叉</button>
@@ -973,7 +975,7 @@ function renderPhasePanel(snap) {
       <p class="phase-desc">先点立棍者立即开局，并由立棍者先出牌；其余 ${others} 家暂时联手。</p>
       <div class="phase-divider"></div>
       <div class="seat-mini-list">${miniSeatList(snap)}</div>
-      <p class="phase-note">立棍大胜：其余 ${others} 家各付双倍；立棍失手：立棍者按双倍付分。</p>`;
+      <p class="phase-note">立棍大胜：其余 ${others} 家各付双倍；立棍失手：立棍者按“剩余手牌 × 底倍 × 2”赔给其余每一家。</p>`;
     return;
   }
 
@@ -987,7 +989,7 @@ function renderPhasePanel(snap) {
       <div class="phase-info-row"><span>当前牌权</span><strong class="gold">${esc(playerName(leader))}</strong></div>
       <div class="phase-divider"></div>
       <div class="seat-mini-list">${miniSeatList(snap)}</div>
-      <p class="phase-note">叉牌、点牌、144 和炸弹都可能瞬间改写牌权；先出完手牌者收下底池。</p>`;
+      <p class="phase-note">叉牌、点牌、144 和炸弹都可能瞬间改写牌权；先出完手牌者获胜，立棍局按双倍赔付规则结算。</p>`;
     return;
   }
 
@@ -1492,13 +1494,13 @@ function openRules() {
             <div><span>点牌</span><span>叉牌之后，手握该点数最后一张单牌的人可点牌，立刻夺回牌权</span></div>
             <div><span>144</span><span>一张 A + 两张 4，可管除叉牌、点牌外的所有牌型，包括双王</span></div>
           </div>
-          <p class="rules-note">叉牌打出后，只有同点数的最后一张单牌可以点；点牌后立即收牌并重新领出。144 打出后同样立即收牌并继续领出。2 人随机半副牌没有大小王，但可能出现三/四张炸弹、叉牌、点牌和 144。</p>
+          <p class="rules-note">叉牌打出后，只有同点数的最后一张单牌可以点；点牌后立即取得牌权并重新领出。144 打出后同样立即取得牌权并继续领出。2 人随机半副牌没有大小王，但可能出现三/四张炸弹、叉牌、点牌和 144。</p>
         </section>
         <section class="rules-section">
           <h3><span>04</span>立棍与计分</h3>
-          <p>发牌后、正式出牌前，认为自己牌足够好的玩家可以点“立棍”，立棍者先出牌，其他玩家视为同盟。立棍者获胜为大胜，其他每家按双倍付分；立棍者失败，立棍者按双倍付分，其他家正常。</p>
-          <p>每局只有第一个出完手牌的人获胜，其他家每剩一张牌按底倍付分，所有分数归赢家。初始分和底倍由玩家在开局前设置，分数跨局累计。</p>
-          <p class="rules-note">初版约定：立棍失败只翻倍立棍者；3–4 人首出红桃 3、2 人随机先手（立棍者优先）；双龙可管任意长度单龙；三炸不能管双龙；144 不能被反管。规则可继续调整。</p>
+          <p>发牌后、正式出牌前，认为自己牌足够好的玩家可以点“立棍”，立棍者先出牌，其他玩家视为同盟。立棍者获胜为大胜，其他每家按双倍付分；立棍者失败，则按自己剩余手牌 × 底倍 × 2，分别赔给其余每一家。</p>
+          <p>每局只有第一个出完手牌的人获胜，其他家每剩一张牌按底倍付分；立棍局按上面的双倍规则结算。初始分和底倍由玩家在开局前设置，分数跨局累计。</p>
+          <p class="rules-note">初版约定：3–4 人首出红桃 3、2 人随机先手（立棍者优先）；双龙可管任意长度单龙；三炸不能管双龙；144 不能被反管。出牌者及其不能叉的下家会正常看到已出的单牌，其余不能叉的玩家只看到出牌者思考；任何手牌都不会退回或被收走。</p>
         </section>
       </div>
     </div>`);

@@ -119,7 +119,7 @@ export function parseCombo(inputCards) {
     const card = cards[0];
     return baseCombo('single', cards, {
       rank: card.rank,
-      power: card.power,
+      power: POWER[card.rank] ?? card.power ?? 0,
       label: rankText(card.rank),
     });
   }

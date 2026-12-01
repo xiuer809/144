@@ -244,6 +244,9 @@ test('叉牌 -> 点牌：点牌通杀并夺回牌权', () => {
   room.playCha(bot1);
   assert.equal(room.game.currentPlay.combo.special, 'cha');
   assert.equal(room.game.turnSeat, 2);
+  // 已经打出的 S-5 不能因为被叉而退回出牌者手里。
+  assert.equal(room.game.hands[0].length, 1);
+  assert.deepEqual(room.game.lastPlayed[0].map((item) => item.id), ['S-5']);
 
   const bot2 = room.seats[2];
   room.playCards(bot2, ['H-5']);
@@ -251,6 +254,14 @@ test('叉牌 -> 点牌：点牌通杀并夺回牌权', () => {
   assert.equal(room.game.currentPlay, null);
   assert.equal(room.game.turnSeat, 2);
   assert.equal(room.game.hands[2].length, 2);
+  // 点牌同样不会把已经打出的单牌退回出牌者手里。
+  assert.equal(room.game.hands[0].length, 1);
+  assert.deepEqual(room.game.lastPlayed[0].map((item) => item.id), ['S-5']);
+
+  // 前端拿到的快照也必须是 1 张，座位下仍显示这张已经打出的 S-5。
+  const hostView = manager.snapshotFor(room, host);
+  assert.equal(hostView.players[0].cardCount, 1);
+  assert.deepEqual(hostView.players[0].lastPlayed.map((item) => item.id), ['S-5']);
 });
 
 test('叉牌窗口：非相关玩家看不到单牌，叉牌者可直接抢权', () => {
@@ -271,8 +282,7 @@ test('叉牌窗口：非相关玩家看不到单牌，叉牌者可直接抢权',
   const hostView = manager.snapshotFor(room, host);
   assert.equal(hostView.game.currentPlay.combo.type, 'single');
   assert.equal(hostView.game.turnSeat, 1);
-  assert.equal(hostView.game.chaWindow.active, true);
-  assert.equal(hostView.game.chaWindow.eligible, false);
+  assert.equal(hostView.game.chaWindow, null);
   assert.deepEqual(hostView.game.lastActions[0].cards.map((card) => card.id), ['S-5']);
 
   const bot1 = room.seats[1];
@@ -292,9 +302,64 @@ test('叉牌窗口：非相关玩家看不到单牌，叉牌者可直接抢权',
   room.playCha(bot1);
   assert.equal(room.game.currentPlay.combo.special, 'cha');
   assert.equal(room.game.turnSeat, 2);
-  assert.equal(room.game.hands[0].length, 2);
+  assert.equal(room.game.hands[0].length, 1);
   assert.equal(room.game.hands[1].length, 1);
+  assert.deepEqual(room.game.lastPlayed[0].map((item) => item.id), ['S-5']);
   assert.equal(manager.snapshotFor(room, host).game.currentPlay.combo.special, 'cha');
+});
+
+test('叉牌窗口：下家无叉时看到正常单牌，可以直接接牌并关闭窗口', () => {
+  const { manager, room, host } = makeRoom();
+  manager.action(host.token, { type: 'start' });
+  forcePlaying(room, [
+    [card('5'), card('K')],
+    [card('4'), card('6')],
+    [card('5', 'C'), card('5', 'D'), card('Q')],
+    [card('7'), card('8')],
+  ]);
+
+  manager.action(host.token, { type: 'play', cards: ['S-5'] });
+  assert.ok(room.game.chaWindow);
+  assert.equal(room.game.chaWindow.nextSeat, 1);
+
+  const nextView = manager.snapshotFor(room, room.seats[1]);
+  assert.equal(nextView.game.currentPlay.combo.type, 'single');
+  assert.equal(nextView.game.currentPlay.combo.rank, '5');
+  assert.equal(nextView.game.turnSeat, 1);
+  assert.equal(nextView.game.chaWindow, null);
+  assert.equal(nextView.players[0].cardCount, 1);
+  assert.equal(nextView.players[0].lastAction.text, '5');
+
+  // 管不上的一手不能关闭窗口。
+  assert.throws(() => room.playCards(room.seats[1], ['S-4']), /管不上/);
+  assert.ok(room.game.chaWindow);
+
+  // 下家正常接住这张单牌后，叉牌窗口结束，出牌者的牌仍然已经打出。
+  room.playCards(room.seats[1], ['S-6']);
+  assert.equal(room.game.chaWindow, null);
+  assert.equal(room.game.currentPlay.combo.rank, '6');
+  assert.equal(room.game.turnSeat, 2);
+  assert.equal(room.game.hands[0].length, 1);
+  assert.equal(room.game.hands[1].length, 1);
+  assert.deepEqual(room.game.lastPlayed[0].map((item) => item.id), ['S-5']);
+});
+
+test('叉牌窗口：下家不要也会关闭窗口', () => {
+  const { manager, room, host } = makeRoom();
+  manager.action(host.token, { type: 'start' });
+  forcePlaying(room, [
+    [card('5'), card('K')],
+    [card('4'), card('6')],
+    [card('5', 'C'), card('5', 'D'), card('Q')],
+    [card('7'), card('8')],
+  ]);
+  manager.action(host.token, { type: 'play', cards: ['S-5'] });
+  assert.ok(room.game.chaWindow);
+  room.passTurn(room.seats[1]);
+  assert.equal(room.game.chaWindow, null);
+  assert.equal(room.game.currentPlay.combo.rank, '5');
+  assert.equal(room.game.turnSeat, 2);
+  assert.equal(room.game.hands[0].length, 1);
 });
 
 test('聊天和桌布：房主切换主题，聊天广播给所有人', () => {

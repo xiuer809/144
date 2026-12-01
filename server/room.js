@@ -841,6 +841,9 @@ export class Room {
       nextSeat: this.nextSeat(player.seat),
       beforeCount: game.hands[player.seat].length + combo.cards.length,
     };
+    // 这张单牌已经离手，叉牌/点牌都不会把它退回；先记到“上一手”，
+    // 让出牌者和可叉者仍能在座位下看到它。
+    game.lastPlayed[player.seat] = combo.cards.map((card) => ({ ...card }));
     game.passedSeats = [];
     game.announcement = null;
     game.currentPlay = null;
@@ -892,10 +895,9 @@ export class Room {
     const combo = classifyPlay(pair, window.play);
     if (!combo || combo.special !== 'cha') throw new Error('这对牌不能叉');
 
-    // 叉牌者的对子拿走，出单牌者的那张牌退回手里。
+    // 叉牌者的对子拿走；出单牌者那张牌已经打出，绝不退回手里。
+    // 即使随后被点牌，也只是牌桌上的牌权变化，不改变任何人的手牌数量。
     game.hands[player.seat] = sortCards(removeCards(hand, pair));
-    const actorHand = game.hands[window.actorSeat];
-    game.hands[window.actorSeat] = sortCards([...actorHand, ...window.play.combo.cards]);
 
     const play = { seat: player.seat, combo, at: nowMs() };
     game.chaWindow = null;
@@ -904,13 +906,12 @@ export class Room {
     game.passedSeats = [];
     game.announcement = null;
     game.lastActions[window.actorSeat] = makeLastAction('被叉牌', 'cha');
-    delete game.lastPlayed[window.actorSeat];
     game.lastActions[player.seat] = makeLastAction(combo.label, 'play', {
       cards: combo.cards.map((card) => ({ ...card })),
       combo: cloneCombo(combo),
     });
     game.lastPlayed[player.seat] = combo.cards.map((card) => ({ ...card }));
-    this.addGameLog(`${player.name} 叉牌！抢走牌权，${this.seats[window.actorSeat].name} 的单牌被收回。`, 'special', player.seat);
+    this.addGameLog(`${player.name} 叉牌！抢走牌权；${this.seats[window.actorSeat].name} 的单牌已经打出，不会退回手里。`, 'special', player.seat);
 
     if (game.hands[player.seat].length === 0) {
       this.finishRound(player.seat);
@@ -961,6 +962,28 @@ export class Room {
   playCards(player, cardIds, { bot = false, timeout = false } = {}) {
     if (this.phase !== 'playing' || !this.game) throw new Error('现在不能出牌');
     const game = this.game;
+    const cha = game.chaWindow;
+
+    // 叉牌窗口：只有出牌者的下家可以用正常出牌“接住”这张单牌。
+    // 下家出牌即关闭叉牌窗口；其他人仍必须等叉牌结果。
+    if (cha) {
+      if (cha.eligibleSeats.includes(player.seat)) {
+        throw new Error('请先选择叉牌或放弃');
+      }
+      if (cha.nextSeat !== player.seat) throw new Error('正在等待叉牌结果');
+      if (!Array.isArray(cardIds) || cardIds.length === 0) throw new Error('请选择要出的牌');
+      const uniqueIds = new Set(cardIds);
+      if (uniqueIds.size !== cardIds.length) throw new Error('牌不能重复选择');
+      const chaHand = game.hands[player.seat];
+      const chaSelected = chaHand.filter((card) => uniqueIds.has(card.id));
+      if (chaSelected.length !== cardIds.length) throw new Error('你手里没有这些牌');
+      const chaCombo = classifyPlay(chaSelected, cha.play.combo);
+      if (!chaCombo) throw new Error('这组牌不是合法牌型');
+      if (!canBeat(chaCombo, cha.play.combo)) throw new Error('这手牌管不上当前的牌');
+      // 先确认下家的牌合法，再落定出牌者的单牌并关闭窗口。
+      this.resolveChaWindow();
+    }
+
     if (game.turnSeat !== player.seat) throw new Error('还没轮到你出牌');
     if (!Array.isArray(cardIds) || cardIds.length === 0) throw new Error('请选择要出的牌');
     const uniqueIds = new Set(cardIds);
@@ -1019,6 +1042,17 @@ export class Room {
   passTurn(player, { bot = false, timeout = false } = {}) {
     if (this.phase !== 'playing' || !this.game) throw new Error('现在不能过牌');
     const game = this.game;
+    const cha = game.chaWindow;
+
+    // 下家如果选择不要，同样视为正常接过了出牌者的单牌，叉牌窗口结束。
+    if (cha) {
+      if (cha.eligibleSeats.includes(player.seat)) {
+        throw new Error('请先选择叉牌或放弃');
+      }
+      if (cha.nextSeat !== player.seat) throw new Error('正在等待叉牌结果');
+      this.resolveChaWindow();
+    }
+
     if (game.turnSeat !== player.seat) throw new Error('还没轮到你');
     if (!game.currentPlay) throw new Error('你是先手，必须出牌');
     if (game.passedSeats.includes(player.seat)) return;
@@ -1171,15 +1205,25 @@ export class Room {
     const isChaEligible = Boolean(
       chaWindow && viewerSeat != null && chaWindow.eligibleSeats.includes(viewerSeat),
     );
+    // 出牌者的下家如果自己没有叉牌，应该看到这张单牌并正常轮到他；
+    // 其他无关玩家继续看到出牌者“思考中”。这样叉牌抢权不会破坏下家的正常视角。
+    const isChaNext = Boolean(
+      chaWindow
+        && viewerSeat != null
+        && viewerSeat === chaWindow.nextSeat
+        && !isChaActor
+        && !isChaEligible,
+    );
+    const seesPending = Boolean(chaWindow && (isChaActor || isChaEligible || isChaNext));
     const pendingPlay = chaWindow ? serializePlay(chaWindow.play) : null;
-    const hidePending = Boolean(chaWindow && !isChaActor && !isChaEligible);
-    const visiblePending = chaWindow && !hidePending ? pendingPlay : null;
+    const hidePending = Boolean(chaWindow && !seesPending);
+    const visiblePending = chaWindow && seesPending ? pendingPlay : null;
     const lastActionsView = {};
     for (const [seat, action] of Object.entries(game?.lastActions || {})) {
       lastActionsView[seat] = { ...action };
     }
     if (chaWindow) {
-      lastActionsView[chaWindow.actorSeat] = isChaActor
+      lastActionsView[chaWindow.actorSeat] = seesPending
         ? {
             text: chaWindow.play.combo.label,
             kind: 'play',
@@ -1191,7 +1235,7 @@ export class Room {
     }
     const playerView = (p) => {
       if (!p) return null;
-      const hiddenActorCount = chaWindow && p.seat === chaWindow.actorSeat && !isChaActor;
+      const hiddenActorCount = chaWindow && p.seat === chaWindow.actorSeat && !seesPending;
       return {
         id: p.id,
         name: p.name,
@@ -1210,7 +1254,7 @@ export class Room {
         lastAction: chaWindow
           ? lastActionsView[p.seat] || null
           : game?.lastActions?.[p.seat] || null,
-        lastPlayed: chaWindow && p.seat === chaWindow.actorSeat
+        lastPlayed: chaWindow && p.seat === chaWindow.actorSeat && !seesPending
           ? []
           : (game?.lastPlayed?.[p.seat] || []).map((card) => ({ ...card })),
         isWinner: game?.results?.winnerSeat === p.seat,
@@ -1256,9 +1300,11 @@ export class Room {
             openingSeat: game.openingSeat,
             firstSeat: game.firstSeat,
             turnSeat: chaWindow
-              ? isChaActor
-                ? chaWindow.nextSeat
-                : chaWindow.actorSeat
+              ? isChaEligible
+                ? chaWindow.actorSeat
+                : isChaActor || isChaNext
+                  ? chaWindow.nextSeat
+                  : chaWindow.actorSeat
               : game.turnSeat,
             currentPlay: chaWindow
               ? visiblePending
@@ -1273,11 +1319,11 @@ export class Room {
             declareReadySeats: game.declareReady ? [...game.declareReady] : [],
             logs: game.logs.map((entry) => ({ ...entry })),
             lastActions: lastActionsView,
-            chaWindow: chaWindow && (isChaActor || isChaEligible)
+            chaWindow: chaWindow && isChaEligible
               ? {
                   active: true,
-                  eligible: isChaEligible && !chaWindow.declined.has(viewerSeat),
-                  declined: isChaEligible && chaWindow.declined.has(viewerSeat),
+                  eligible: !chaWindow.declined.has(viewerSeat),
+                  declined: chaWindow.declined.has(viewerSeat),
                   actorSeat: chaWindow.actorSeat,
                   rank: chaWindow.play.combo.rank,
                   endsAt: chaWindow.endsAt,
